@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Normalize the upstream packer's ZIP and verify the installable artifact."""
 import hashlib
 import json
@@ -22,6 +21,9 @@ def verify(directory: Path) -> None:
     assert f"{name}.dll" in entries, "Missing plugin assembly at archive root"
     assert f"{name}.deps.json" in entries, "Missing dependency manifest"
     assert "BTCPayServer.dll" not in entries, "Host must not be bundled"
+    required_views = Path(__file__).with_name("required-plugin-views.txt")
+    for view in required_views.read_text(encoding="utf-8").splitlines():
+        assert entries.get(view), f"Missing or empty Razor view: {view}"
     for filename in entries:
         path = Path(filename)
         assert not path.is_absolute() and ".." not in path.parts, filename

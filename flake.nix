@@ -65,19 +65,17 @@
         {
           package = pkgs.runCommand "fireblocks-package-check" { } ''
             pluginDir=${plugin}/${pluginDir}
-            for file in \
-              ${pluginName}.dll \
-              ${pluginName}.deps.json \
-              Views/UIFireblocks/Configure.cshtml \
-              Views/UIFireblocks/Sweep.cshtml \
-              Views/Shared/Fireblocks/FireblocksMethodCheckout.cshtml \
-              Views/Shared/Fireblocks/NavExtension.cshtml \
-              Views/_ViewImports.cshtml; do
-              if [ ! -s "$pluginDir/$file" ]; then
-                echo "Missing or empty plugin package file: $file" >&2
+            checkFile() {
+              if [ ! -s "$pluginDir/$1" ]; then
+                echo "Missing or empty plugin package file: $1" >&2
                 exit 1
               fi
-            done
+            }
+            checkFile ${pluginName}.dll
+            checkFile ${pluginName}.deps.json
+            while IFS= read -r view; do
+              checkFile "$view"
+            done < ${./scripts/required-plugin-views.txt}
             if [ -e "$pluginDir/BTCPayServer.dll" ]; then
               echo "The plugin package must not bundle the BTCPay Server assembly" >&2
               exit 1
