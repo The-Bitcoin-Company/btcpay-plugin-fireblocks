@@ -10,6 +10,7 @@ using BTCPayServer.Plugins.Fireblocks.Payments;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.AspNetCore.Razor.Hosting;
 using Microsoft.Extensions.Configuration;
 using Xunit;
 
@@ -26,7 +27,9 @@ public class VaultSweepTests
         await h.Service.SaveDestination("store", " " + Destination + " ");
         var controller = h.Controller();
         var view = Assert.IsType<ViewResult>(await controller.Sweep("prepare", "unsaved", null, "999"));
-        Assert.Equal("Sweep", view.ViewName);
+        Assert.Equal("/Views/UIFireblocks/Sweep.cshtml", view.ViewName);
+        Assert.Contains(new RazorCompiledItemLoader().LoadItems(typeof(UIFireblocksController).Assembly),
+            item => item.Identifier == view.ViewName);
         var draft = Assert.IsType<SweepRecord>(view.Model);
         Assert.Equal("42", draft.VaultId);
         Assert.Equal("SOL_TEST", draft.AssetId);

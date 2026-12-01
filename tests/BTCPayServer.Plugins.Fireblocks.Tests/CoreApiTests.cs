@@ -151,13 +151,16 @@ public class CoreApiTests
         using var http = new HttpClient(new FakeHandler(_ => throw new Exception("Must not send")));
         var controller = new UIFireblocksController(null!, paymentHandler, new ConfigurationBuilder().Build(), new CoreApiClient(http), settings)
         { ControllerContext = new ControllerContext { HttpContext = context } };
-        var get = Assert.IsType<FireblocksStoreConfigViewModel>(Assert.IsType<ViewResult>(await controller.Configure()).Model);
+        var getResult = Assert.IsType<ViewResult>(await controller.Configure());
+        Assert.Equal("/Views/UIFireblocks/Configure.cshtml", getResult.ViewName);
+        var get = Assert.IsType<FireblocksStoreConfigViewModel>(getResult.Model);
         Assert.Empty(get.CoreApi.PrivateKey);
         Assert.Empty(get.CoreApi.ApiKey);
         Assert.True(get.HasCorePrivateKey);
         controller.ModelState.SetModelValue("CoreApi.PrivateKey", core.PrivateKey, core.PrivateKey);
         var post = new FireblocksStoreConfigViewModel { CoreApi = new() { ApiKey = core.ApiKey, PrivateKey = "bad-key" } };
         var result = Assert.IsType<ViewResult>(await controller.ConfigureCore(post, "test"));
+        Assert.Equal(getResult.ViewName, result.ViewName);
         var model = Assert.IsType<FireblocksStoreConfigViewModel>(result.Model);
         Assert.Empty(model.CoreApi.PrivateKey);
         Assert.Empty(model.CoreApi.ApiKey);

@@ -15,13 +15,15 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      pluginName = "BTCPayServer.Plugins.Fireblocks";
+      pluginDir = "share/btcpayserver/Plugins/${pluginName}";
     in
     {
       packages = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
           plugin = pkgs.buildDotnetModule rec {
-            pname = "BTCPayServer.Plugins.Fireblocks";
+            pname = pluginName;
             version = "0.1.0";
             src = self;
 
@@ -31,7 +33,7 @@
             runtimeId = null;
             useAppHost = false;
             executables = [ ];
-            installPath = "${placeholder "out"}/share/btcpayserver/Plugins/${pname}";
+            installPath = "${placeholder "out"}/${pluginDir}";
 
             # Flake sources do not include Git submodule contents. Supply the
             # same pinned host revision at the ProjectReference's expected path.
@@ -55,9 +57,34 @@
           fetch-deps = plugin.fetch-deps;
         });
 
-      checks = forAllSystems (system: {
-        package = self.packages.${system}.default;
-      });
+      checks = forAllSystems (system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          plugin = self.packages.${system}.default;
+        in
+        {
+          package = pkgs.runCommand "fireblocks-package-check" { } ''
+            pluginDir=${plugin}/${pluginDir}
+            for file in \
+              ${pluginName}.dll \
+              ${pluginName}.deps.json \
+              Views/UIFireblocks/Configure.cshtml \
+              Views/UIFireblocks/Sweep.cshtml \
+              Views/Shared/Fireblocks/FireblocksMethodCheckout.cshtml \
+              Views/Shared/Fireblocks/NavExtension.cshtml \
+              Views/_ViewImports.cshtml; do
+              if [ ! -s "$pluginDir/$file" ]; then
+                echo "Missing or empty plugin package file: $file" >&2
+                exit 1
+              fi
+            done
+            if [ -e "$pluginDir/BTCPayServer.dll" ]; then
+              echo "The plugin package must not bundle the BTCPay Server assembly" >&2
+              exit 1
+            fi
+            touch "$out"
+          '';
+        });
 
       devShells = forAllSystems (system:
         let
