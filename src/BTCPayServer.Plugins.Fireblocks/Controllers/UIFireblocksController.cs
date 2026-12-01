@@ -25,6 +25,11 @@ public sealed class UIFireblocksController(
     VaultProvisioningService? vaults = null,
     VaultSweepService? sweeps = null) : Controller
 {
+    // BTCPay's area lookup searches /Plugins/Fireblocks/Views, but the
+    // external plugin's Razor SDK compiles these views under /Views.
+    private const string ConfigureView = "/Views/UIFireblocks/Configure.cshtml";
+    private const string SweepView = "/Views/UIFireblocks/Sweep.cshtml";
+
     private StoreData CurrentStore => HttpContext.GetStoreData();
 
     [HttpGet]
@@ -34,7 +39,7 @@ public sealed class UIFireblocksController(
         var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);
         var model = ToViewModel(config, CurrentStore, await coreSettings.Get(CurrentStore.Id));
         await PopulateVault(model);
-        return View(model);
+        return View(ConfigureView, model);
     }
 
     [HttpPost]
@@ -76,7 +81,7 @@ public sealed class UIFireblocksController(
             model.WebhookSecret = string.Empty;
             model.HasWebhookSecret = !string.IsNullOrEmpty(config.WebhookSecret);
             await PopulateVault(model);
-            return View(model);
+            return View(ConfigureView, model);
         }
 
         CurrentStore.SetPaymentMethodConfig(handler.PaymentMethodId, config.ToStorageToken(handler.Serializer));
@@ -105,7 +110,7 @@ public sealed class UIFireblocksController(
             var safe = ToViewModel(config, CurrentStore, previous);
             safe.CoreApi.Environment = model.CoreApi.Environment;
             await PopulateVault(safe);
-            return View("Configure", safe);
+            return View(ConfigureView, safe);
         }
         if (command == "test")
         {
@@ -177,7 +182,7 @@ public sealed class UIFireblocksController(
                     await sweeps.SaveAutomation(CurrentStore.Id, automationEnabled, checkIntervalMinutes, minimumAvailableBalance);
                     break;
                 case "save": await sweeps.SaveDestination(CurrentStore.Id, destinationType == "Exchange" ? exchangeAccountId : destination, destinationType); break;
-                case "prepare": return View("Sweep", await sweeps.Prepare(CurrentStore.Id));
+                case "prepare": return View(SweepView, await sweeps.Prepare(CurrentStore.Id));
                 case "confirm" when id is not null: await sweeps.Confirm(CurrentStore.Id, id, amount); break;
                 case "refresh": await sweeps.Refresh(CurrentStore.Id); break;
                 default: return BadRequest();
