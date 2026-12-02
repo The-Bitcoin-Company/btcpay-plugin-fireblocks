@@ -9,7 +9,8 @@ public sealed class FireblocksCheckoutModelExtension(TimeProvider? timeProvider 
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public PaymentMethodId PaymentMethodId => FireblocksPaymentMethodHandler.PaymentMethod;
-    public string Image => "~/Resources/fireblocks.svg";
+    // Checkout prefixes PathBase but does not expand Razor's ~/ syntax.
+    public string Image => "Resources/fireblocks.svg";
     public string Badge => "Flow";
 
     public void ModifyCheckoutModel(CheckoutModelContext context)

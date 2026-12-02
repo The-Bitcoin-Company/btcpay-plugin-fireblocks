@@ -1,5 +1,7 @@
 @model BTCPayServer.Components.MainNav.MainNavViewModel
 
 <li class="nav-item nav-item-sub" permission="@Policies.CanModifyStoreSettings">
-    <a layout-menu-item="Fireblocks" asp-area="@Plugin.Area" asp-controller="UIFireblocks" asp-action="Configure" asp-route-storeId="@Model.Store.Id">Fireblocks Flow</a>
+    <a layout-menu-item="Fireblocks" asp-area="@Plugin.Area" asp-controller="UIFireblocks" asp-action="Configure" asp-route-storeId="@Model.Store.Id">
+        Fireblocks Flow <span class="badge rounded-pill text-bg-info ms-2" aria-hidden="true">Flow</span>
+    </a>
 </li>

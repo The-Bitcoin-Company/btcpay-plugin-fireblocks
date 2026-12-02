@@ -1,9 +1,11 @@
+using BTCPayServer.Abstractions.Extensions;
 using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Models.InvoicingModels;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Fireblocks.Payments;
 using BTCPayServer.Services.Invoices;
+using Microsoft.AspNetCore.Http;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -12,6 +14,17 @@ namespace BTCPayServer.Plugins.Fireblocks.Tests;
 public class FireblocksCheckoutModelExtensionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 31, 12, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/btcpay")]
+    public void CheckoutImageUsesHostResourcePath(string pathBase)
+    {
+        var request = new DefaultHttpContext().Request;
+        request.PathBase = new PathString(pathBase);
+        var extension = new FireblocksCheckoutModelExtension();
+        Assert.Equal(pathBase + "/Resources/fireblocks.svg", request.GetRelativePathOrAbsolute(extension.Image));
+    }
 
     [Fact]
     public void CheckoutExposesOnlyHostedLinkAndDoesNotChangeInvoiceState()

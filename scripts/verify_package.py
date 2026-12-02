@@ -18,12 +18,12 @@ def verify(directory: Path) -> None:
     # change the package merely because file mtimes changed.
     with zipfile.ZipFile(archive) as source:
         entries = {entry.filename: source.read(entry) for entry in source.infolist()}
-    assert f"{name}.dll" in entries, "Missing plugin assembly at archive root"
-    assert f"{name}.deps.json" in entries, "Missing dependency manifest"
+    assert entries.get(f"{name}.dll"), "Missing or empty plugin assembly at archive root"
+    assert entries.get(f"{name}.deps.json"), "Missing or empty dependency manifest"
     assert "BTCPayServer.dll" not in entries, "Host must not be bundled"
-    required_views = Path(__file__).with_name("required-plugin-views.txt")
-    for view in required_views.read_text(encoding="utf-8").splitlines():
-        assert entries.get(view), f"Missing or empty Razor view: {view}"
+    required_content = Path(__file__).with_name("required-plugin-content.txt")
+    for filename in required_content.read_text(encoding="utf-8").splitlines():
+        assert entries.get(filename), f"Missing or empty required plugin content: {filename}"
     for filename in entries:
         path = Path(filename)
         assert not path.is_absolute() and ".." not in path.parts, filename

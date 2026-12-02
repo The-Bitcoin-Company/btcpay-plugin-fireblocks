@@ -24,7 +24,7 @@
           pkgs = import nixpkgs { inherit system; };
           plugin = pkgs.buildDotnetModule rec {
             pname = pluginName;
-            version = "0.1.0";
+            version = "0.1.1";
             src = self;
 
             projectFile = "src/${pname}/${pname}.csproj";
@@ -73,9 +73,13 @@
             }
             checkFile ${pluginName}.dll
             checkFile ${pluginName}.deps.json
-            while IFS= read -r view; do
-              checkFile "$view"
-            done < ${./scripts/required-plugin-views.txt}
+            while IFS= read -r content; do
+              checkFile "$content"
+            done < ${./scripts/required-plugin-content.txt}
+            if ! grep -Fq '<Version>${plugin.version}</Version>' ${./src/BTCPayServer.Plugins.Fireblocks/BTCPayServer.Plugins.Fireblocks.csproj}; then
+              echo "The Nix package version must match the plugin project version" >&2
+              exit 1
+            fi
             if [ -e "$pluginDir/BTCPayServer.dll" ]; then
               echo "The plugin package must not bundle the BTCPay Server assembly" >&2
               exit 1

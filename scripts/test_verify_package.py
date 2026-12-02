@@ -36,19 +36,20 @@ def main() -> None:
         try:
             os.chdir(temporary)
             name = "BTCPayServer.Plugins.Fireblocks"
-            directory = Path("package/0.1.0")
+            version = "0.1.1"
+            directory = Path("package") / version
             directory.mkdir(parents=True)
             archive = directory / f"{name}.btcpay"
-            required_views = Path(__file__).resolve().with_name("required-plugin-views.txt")
+            required_content = Path(__file__).resolve().with_name("required-plugin-content.txt")
             files = {f"{name}.dll": b"assembly", f"{name}.deps.json": b"{}",
-                     "wwwroot/nested/asset.txt": b"required content"}
-            files.update({view: b"view content" for view in required_views.read_text(encoding="utf-8").splitlines()})
+                     "wwwroot/nested/asset.txt": b"other publish content"}
+            files.update({path: b"plugin content" for path in required_content.read_text(encoding="utf-8").splitlines()})
             for filename, data in files.items():
                 target = Path("artifacts/publish") / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
                 _ = target.write_bytes(data)
             metadata = directory / f"{name}.btcpay.json"
-            _ = metadata.write_text(json.dumps({"Identifier": name, "Version": "0.1.0"}))
+            _ = metadata.write_text(json.dumps({"Identifier": name, "Version": version}))
             pack(archive, files)
             verify(directory)
             first = archive.read_bytes()
@@ -69,15 +70,15 @@ def main() -> None:
                 pack(archive, invalid)
                 rejects(lambda: verify(directory))
             # Compare two equally incomplete trees: archive parity alone must not pass.
-            view = "Views/UIFireblocks/Configure.cshtml"
-            published_view = Path("artifacts/publish") / view
-            _ = published_view.write_bytes(b"")
-            pack(archive, {**files, view: b""})
-            rejects(lambda: verify(directory))
-            published_view.unlink()
-            pack(archive, {k: v for k, v in files.items() if k != view})
-            rejects(lambda: verify(directory))
-            _ = published_view.write_bytes(files[view])
+            for path in ("Views/UIFireblocks/Configure.cshtml", "Resources/fireblocks.svg"):
+                published_file = Path("artifacts/publish") / path
+                _ = published_file.write_bytes(b"")
+                pack(archive, {**files, path: b""})
+                rejects(lambda: verify(directory))
+                published_file.unlink()
+                pack(archive, {k: v for k, v in files.items() if k != path})
+                rejects(lambda: verify(directory))
+                _ = published_file.write_bytes(files[path])
             pack(archive, files)
             _ = metadata.write_text(json.dumps({"Identifier": name, "Version": "0.2.0"}))
             rejects(lambda: verify(directory))

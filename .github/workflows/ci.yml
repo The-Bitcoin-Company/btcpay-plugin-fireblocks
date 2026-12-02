@@ -88,7 +88,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, nix-flake]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # Only the tag-only publication job can write releases. It does not execute

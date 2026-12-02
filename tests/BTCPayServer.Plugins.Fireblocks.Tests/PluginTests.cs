@@ -16,7 +16,7 @@ public class PluginTests
         Assert.Equal("BTCPayServer.Plugins.Fireblocks", plugin.Identifier);
         Assert.Equal(typeof(Plugin).Assembly.GetName().Name, plugin.Identifier);
         Assert.Equal("BTCPay Server Fireblocks", plugin.Name);
-        Assert.Equal(new Version(0, 1, 0), plugin.Version);
+        Assert.Equal(new Version(0, 1, 1), plugin.Version);
         Assert.Contains("hosted payment links", plugin.Description);
         var dependency = Assert.Single(plugin.Dependencies);
         Assert.Equal("BTCPayServer", dependency.Identifier);
