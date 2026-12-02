@@ -5,7 +5,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Product>BTCPay Server Fireblocks</Product>
     <Description>Fireblocks Flow hosted payment links for BTCPay Server.</Description>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -31,7 +31,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\submodules\btcpayserver\BTCPayServer\BTCPayServer.csproj" />
+    <!-- BTCPay serves plugin resources from the assembly; also ship the files in the package. -->
     <EmbeddedResource Include="Resources\**" />
+    <Content Include="Resources\**" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

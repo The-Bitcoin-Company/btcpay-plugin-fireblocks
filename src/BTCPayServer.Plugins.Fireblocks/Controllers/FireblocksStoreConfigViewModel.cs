@@ -22,13 +22,14 @@ public sealed class FireblocksStoreConfigViewModel
     [Display(Name = "Flow API endpoint")]
     public string ApiEndpoint { get; set; } = FireblocksStoreConfig.DefaultApiEndpoint;
 
+    // Blank edit fields bind as null; validate after preserving saved secrets.
     [Display(Name = "Server API token")]
-    public string ApiCredential { get; set; } = string.Empty;
+    public string? ApiCredential { get; set; }
 
     public bool HasApiCredential { get; set; }
 
     [Display(Name = "Dynamic webhook signing secret")]
-    public string WebhookSecret { get; set; } = string.Empty;
+    public string? WebhookSecret { get; set; }
 
     public bool HasWebhookSecret { get; set; }
 

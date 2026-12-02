@@ -4,11 +4,14 @@ using System.Text.Json;
 using BTCPayServer;
 using BTCPayServer.Data;
 using BTCPayServer.Plugins.Fireblocks.Controllers;
+using BTCPayServer.Plugins.Fireblocks.Data;
+using BTCPayServer.Plugins.Fireblocks.Flow;
 using BTCPayServer.Plugins.Fireblocks.Payments;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Core;
@@ -302,6 +305,89 @@ public class VaultProvisioningTests
         Assert.Equal(0, setup.Writer.Writes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DestinationEditWithBlankCredentialsSurvivesReload(bool withVault)
+    {
+        const string replacement = "So11111111111111111111111111111111111111112";
+        var harness = new Harness("US");
+        if (withVault)
+            await harness.Service.Provision("store", "USDC_SOL");
+        using var services = new ServiceCollection().AddLogging().AddControllers().Services.BuildServiceProvider();
+        var initial = Controller(harness, existing: false, enabled: false);
+        initial.Controller.HttpContext.RequestServices = services;
+        var config = TestData.Config();
+        var posted = new FireblocksStoreConfigViewModel
+        {
+            EnvironmentId = config.EnvironmentId, ApiEndpoint = config.ApiEndpoint,
+            ApiCredential = config.ApiCredential, WebhookSecret = config.WebhookSecret,
+            HostedPaymentBaseUrl = config.HostedPaymentBaseUrl, SolanaDestinationAddress = Address
+        };
+        initial.Controller.TryValidateModel(posted);
+        Assert.IsType<RedirectToActionResult>(await initial.Controller.Configure(posted));
+        Assert.Equal(1, initial.Writer.Writes);
+
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempts = new FlowPaymentAttemptRepository(factory);
+        var provider = new FakeFlowApiClient();
+        provider.Returns(new FlowPaymentLink("flow-a", "https://pay.dynamic.test/a", null));
+        provider.Returns(new FlowPaymentLink("flow-b", "https://pay.dynamic.test/b", null));
+        var now = new DateTimeOffset(2026, 10, 31, 12, 0, 0, TimeSpan.Zero);
+        var payments = new FlowPaymentService(attempts, provider, new FakeTimeProvider(now));
+        var original = initial.Handler.ParsePaymentMethodConfig(initial.Store.GetPaymentMethodConfig(initial.Handler.PaymentMethodId)!);
+        var old = await payments.CreateOrGetPaymentLinkAsync("store", "invoice-a", 25m, now.AddMinutes(15), original);
+        old.SettlementTransactionId = "settlement-a";
+        old.SettlementAmount = 25m;
+        old.SettlementAmountAtomic = "25000000";
+        old.SettlementCompletedAt = now;
+        Assert.True(await attempts.ReserveSettlementAsync(old));
+        old.State = FlowAttemptState.Settled;
+        await attempts.FinalizeSettlementAsync(old);
+
+        var editor = Controller(harness, existing: false, enabled: true);
+        editor.Store.SetPaymentMethodConfig(editor.Handler.PaymentMethodId,
+            initial.Store.GetPaymentMethodConfig(initial.Handler.PaymentMethodId));
+        editor.Controller.HttpContext.RequestServices = services;
+        // MVC converts an empty form string to null before validating the model.
+        posted.ApiCredential = null;
+        posted.WebhookSecret = null;
+        posted.SolanaDestinationAddress = replacement;
+        editor.Controller.TryValidateModel(posted);
+        Assert.IsType<RedirectToActionResult>(await editor.Controller.Configure(posted));
+        Assert.Equal(1, editor.Writer.Writes);
+
+        var reloaded = Controller(harness, existing: false, enabled: true);
+        var stored = editor.Store.GetPaymentMethodConfig(editor.Handler.PaymentMethodId, onlyEnabled: true)!;
+        reloaded.Store.SetPaymentMethodConfig(reloaded.Handler.PaymentMethodId, stored);
+        var saved = reloaded.Handler.ParsePaymentMethodConfig(stored);
+        Assert.Equal(replacement, saved.SolanaDestinationAddress);
+        Assert.Equal(config.ApiCredential, saved.ApiCredential);
+        Assert.Equal(config.WebhookSecret, saved.WebhookSecret);
+        var result = Assert.IsType<ViewResult>(await reloaded.Controller.Configure());
+        var model = Assert.IsType<FireblocksStoreConfigViewModel>(result.Model);
+        Assert.Equal(replacement, model.SolanaDestinationAddress);
+        Assert.True(string.IsNullOrEmpty(model.ApiCredential));
+        Assert.True(string.IsNullOrEmpty(model.WebhookSecret));
+        Assert.Equal(withVault ? Address : null, model.Vault?.Address);
+
+        var created = await payments.CreateOrGetPaymentLinkAsync("store", "invoice-b", 25m, now.AddMinutes(15), saved);
+        var history = await attempts.GetLatestAsync("store", "invoice-a");
+        Assert.NotNull(history);
+        Assert.Equal(old.CreationRequest, history.CreationRequest);
+        Assert.Equal(FlowAttemptState.Settled, history.State);
+        Assert.Equal(old.SettlementTransactionId, history.SettlementTransactionId);
+        Assert.Equal(old.SettlementAmount, history.SettlementAmount);
+        Assert.Equal(old.SettlementAmountAtomic, history.SettlementAmountAtomic);
+        Assert.Equal(old.SettlementCompletedAt, history.SettlementCompletedAt);
+        Assert.Equal(Address, Destination(history));
+        Assert.Equal(replacement, Destination(created));
+
+        static string? Destination(FlowPaymentAttempt attempt) =>
+            (string?)JObject.Parse(attempt.CreationRequest)["destinationConfig"]?["destinations"]?[0]?["identifier"];
+    }
+
     [Fact]
     public async Task WhitespacePaddedTestDestinationCannotEnableMainnetCheckout()
     {
@@ -337,7 +423,7 @@ public class VaultProvisioningTests
         var writer = new Writer();
         var controller = new UIFireblocksController(writer, handler, new ConfigurationBuilder().Build(), new CoreApiClient(new HttpClient(harness)), harness.Credentials, harness.Service)
         {
-            ControllerContext = new ControllerContext { HttpContext = context },
+            ControllerContext = new ControllerContext { HttpContext = context, RouteData = new() },
             TempData = new TempDataDictionary(context, new TempProvider())
         };
         return (controller, store, handler, writer);

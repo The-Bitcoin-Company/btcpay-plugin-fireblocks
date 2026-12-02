@@ -108,7 +108,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.403** and **BTCPay v2.4.7** source pin as CI.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.0` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.1` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -183,7 +183,7 @@ back up any existing settings first. The file is ignored by the host checkout. F
 source checkout, set `DEBUG_PLUGINS` to the same absolute DLL path in that checkout's development settings.
 Rebuild after changes and restart BTCPay (or use a breakpoint in `Plugin.Execute` in your debugger).
 
-Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.0` in the startup logs and the entry
+Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.1` in the startup logs and the entry
 in **Server Settings → Plugins**. Configure the store through **Plugins → Fireblocks Flow**.
 Delete the generated `appsettings.dev.json` (or remove its `DEBUG_PLUGINS` entry) to unregister.
 Stop development dependencies with `docker compose down` from `BTCPayServer.Tests` when finished.
@@ -230,13 +230,24 @@ Download `fireblocks-plugin` from a workflow run's **Artifacts** section (includ
 GitHub wraps the package files in an outer ZIP. Test results are uploaded separately.
 For a release, update the project `<Version>`, `version` in `flake.nix`, and the version assertion
 in `PluginTests.cs` (the plugin reads its version from assembly metadata), merge the reviewed change, then push a
-matching tag such as `v0.1.0`. Mismatched tags fail before building.
-After the full gate passes, the tag workflow creates a GitHub release and attaches the `.btcpay`,
+matching tag (`v0.1.1` for this release). Mismatched tags fail before building.
+Both package checks require the version and the published views and SVG to be present as expected.
+After both the archive and Nix gates pass, the tag workflow creates a GitHub release and attaches the `.btcpay`,
 `.btcpay.json`, and checksums. Rerunning a tag build replaces that release's assets.
 
 Verify downloads with `sha256sum --check SHA256SUMS`. Install the `.btcpay` file via a compatible
 BTCPay instance's **Server Settings → Plugins → Upload Plugin** and restart when prompted.
 The metadata and checksums are companion files, not separate plugins. Release packages contain the same payment-link, authenticated webhook, reconciliation, and BTCPay settlement integration.
+
+### 0.1.1 release acceptance
+
+Use a disposable BTCPay 2.4.7 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
+
+- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.1 and `sha256sum --check SHA256SUMS` passes.
+- Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the **Flow** badge, rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
+- Enable fake Flow checkout using the [existing configuration](#fireblocks-flow-configuration). Create a positive USD invoice and select its Fireblocks payment method. Check that the hosted fake link opens and the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
+- Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
+- Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. Repeat with and without a saved collection-vault binding: the manual edit must not change the binding, and the vault address only replaces the checkout destination on explicit **Use address**.
 
 ## Fireblocks Flow configuration
 
@@ -259,6 +270,7 @@ endpoint for `FIREBLOCKS-FLOW`:
 - **Solana USDC destination address**, a valid base58 address. The request has exactly one settlement
   (Solana mainnet chain `SOL`/`101`, USDC mint
   `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, six decimals) and one matching destination.
+  Changing this setting affects new attempts only; it does not change the collection vault binding, existing links, or settlement evidence.
 - **Maximum payment lifetime in minutes**. During initial or lazy prompt creation the plugin sets the
   BTCPay invoice expiration to the earlier of its existing expiration and this policy deadline, using
   BTCPay's invoice-expiry API for an already-persisted invoice. This keeps checkout and the Flow link on

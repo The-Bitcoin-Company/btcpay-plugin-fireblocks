@@ -52,8 +52,8 @@ public sealed class UIFireblocksController(
         {
             EnvironmentId = model.EnvironmentId,
             ApiEndpoint = model.ApiEndpoint,
-            ApiCredential = model.ApiCredential,
-            WebhookSecret = model.WebhookSecret,
+            ApiCredential = model.ApiCredential ?? string.Empty,
+            WebhookSecret = model.WebhookSecret ?? string.Empty,
             AcceptedRiskStates = model.AcceptedRiskStates,
             HostedPaymentBaseUrl = model.HostedPaymentBaseUrl,
             SolanaDestinationAddress = model.SolanaDestinationAddress,
@@ -70,8 +70,9 @@ public sealed class UIFireblocksController(
         {
             ModelState.Remove("CoreApi.ApiKey");
             ModelState.Remove("CoreApi.PrivateKey");
-            ModelState.Remove(nameof(model.ApiCredential));
-            ModelState.Remove(nameof(model.WebhookSecret));
+            // Clear attempted values without losing the safe, field-level validation messages.
+            ModelState.SetModelValue(nameof(model.ApiCredential), null, null);
+            ModelState.SetModelValue(nameof(model.WebhookSecret), null, null);
             var core = await coreSettings.Get(CurrentStore.Id);
             model.CoreApi = new CoreApiSettings { Environment = core.Environment };
             model.HasCoreApiKey = !string.IsNullOrEmpty(core.ApiKey);
