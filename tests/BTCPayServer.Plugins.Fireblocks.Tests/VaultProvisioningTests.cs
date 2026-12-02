@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Core;
@@ -302,6 +303,56 @@ public class VaultProvisioningTests
         Assert.Equal(0, setup.Writer.Writes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DestinationEditWithBlankCredentialsSurvivesReload(bool withVault)
+    {
+        const string replacement = "So11111111111111111111111111111111111111112";
+        var harness = new Harness("US");
+        if (withVault)
+            await harness.Service.Provision("store", "USDC_SOL");
+        using var services = new ServiceCollection().AddLogging().AddControllers().Services.BuildServiceProvider();
+        var initial = Controller(harness, existing: false, enabled: false);
+        initial.Controller.HttpContext.RequestServices = services;
+        var config = TestData.Config();
+        var posted = new FireblocksStoreConfigViewModel
+        {
+            EnvironmentId = config.EnvironmentId, ApiEndpoint = config.ApiEndpoint,
+            ApiCredential = config.ApiCredential, WebhookSecret = config.WebhookSecret,
+            HostedPaymentBaseUrl = config.HostedPaymentBaseUrl, SolanaDestinationAddress = Address
+        };
+        initial.Controller.TryValidateModel(posted);
+        Assert.IsType<RedirectToActionResult>(await initial.Controller.Configure(posted));
+        Assert.Equal(1, initial.Writer.Writes);
+
+        var editor = Controller(harness, existing: false, enabled: true);
+        editor.Store.SetPaymentMethodConfig(editor.Handler.PaymentMethodId,
+            initial.Store.GetPaymentMethodConfig(initial.Handler.PaymentMethodId));
+        editor.Controller.HttpContext.RequestServices = services;
+        // MVC converts an empty form string to null before validating the model.
+        posted.ApiCredential = null;
+        posted.WebhookSecret = null;
+        posted.SolanaDestinationAddress = replacement;
+        editor.Controller.TryValidateModel(posted);
+        Assert.IsType<RedirectToActionResult>(await editor.Controller.Configure(posted));
+        Assert.Equal(1, editor.Writer.Writes);
+
+        var reloaded = Controller(harness, existing: false, enabled: true);
+        var stored = editor.Store.GetPaymentMethodConfig(editor.Handler.PaymentMethodId, onlyEnabled: true)!;
+        reloaded.Store.SetPaymentMethodConfig(reloaded.Handler.PaymentMethodId, stored);
+        var saved = reloaded.Handler.ParsePaymentMethodConfig(stored);
+        Assert.Equal(replacement, saved.SolanaDestinationAddress);
+        Assert.Equal(config.ApiCredential, saved.ApiCredential);
+        Assert.Equal(config.WebhookSecret, saved.WebhookSecret);
+        var result = Assert.IsType<ViewResult>(await reloaded.Controller.Configure());
+        var model = Assert.IsType<FireblocksStoreConfigViewModel>(result.Model);
+        Assert.Equal(replacement, model.SolanaDestinationAddress);
+        Assert.True(string.IsNullOrEmpty(model.ApiCredential));
+        Assert.True(string.IsNullOrEmpty(model.WebhookSecret));
+        Assert.Equal(withVault ? Address : null, model.Vault?.Address);
+    }
+
     [Fact]
     public async Task WhitespacePaddedTestDestinationCannotEnableMainnetCheckout()
     {
@@ -337,7 +388,7 @@ public class VaultProvisioningTests
         var writer = new Writer();
         var controller = new UIFireblocksController(writer, handler, new ConfigurationBuilder().Build(), new CoreApiClient(new HttpClient(harness)), harness.Credentials, harness.Service)
         {
-            ControllerContext = new ControllerContext { HttpContext = context },
+            ControllerContext = new ControllerContext { HttpContext = context, RouteData = new() },
             TempData = new TempDataDictionary(context, new TempProvider())
         };
         return (controller, store, handler, writer);
