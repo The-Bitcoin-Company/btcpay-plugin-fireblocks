@@ -88,7 +88,12 @@ public sealed class UIFireblocksController(
         }
         catch (InvalidOperationException exception)
         {
-            TempData[WellKnownTempData.ErrorMessage] = exception.Message;
+            // Render on this store's page instead of leaving an unread TempData
+            // error that could appear on an unrelated store settings page later.
+            ModelState.AddModelError(string.Empty, exception.Message);
+            var stored = CurrentStore.GetPaymentMethodConfig(handler.PaymentMethodId);
+            var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);
+            return View(ConfigureView, ToViewModel(config, CurrentStore));
         }
         return RedirectToAction(nameof(Configure), new { storeId = CurrentStore.Id });
     }

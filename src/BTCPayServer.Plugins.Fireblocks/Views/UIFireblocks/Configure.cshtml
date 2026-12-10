@@ -5,6 +5,8 @@
 }
 
 <h2 class="mb-4">Fireblocks Flow</h2>
+<partial name="_StatusMessage" />
+<div asp-validation-summary="ModelOnly" class="text-danger" role="alert"></div>
 <p class="text-muted mb-4">
     Create hosted Dynamic Flow payment links for USD invoices. Select one fixed network per store; use a separate staging store or instance for test funds.
     Supply an ordinary receiving address; no server wallet, Core API credentials or collection vault are required.
@@ -12,7 +14,6 @@
 </p>
 
 <form method="post" asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
-    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
     <div class="form-check form-switch mb-3">
         <input asp-for="UseBaseSepoliaTestnet" class="form-check-input" />
         <label asp-for="UseBaseSepoliaTestnet" class="form-check-label">Use Base Sepolia testnet</label>
@@ -87,10 +88,11 @@
 {
     <hr />
     <h3>Reset Fireblocks setup and change network</h3>
-    <p>Saved network: @(Model.SavedTestnet ? "Base Sepolia testnet" : "Solana mainnet"). The switch above previews guidance only until an authorized save; it cannot change this configured network.</p>
+    <p>Saved network: @(Model.SavedTestnet ? "Base Sepolia testnet" : "Solana mainnet"). The reset button below changes to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet"), regardless of the preview switch or unsaved address above. You enter the new address after a successful reset.</p>
     <p class="text-danger">This disables checkout and clears all local Fireblocks credentials, addresses, signer and sweep settings.
         You lose local signing access: keep your recovery package and passphrase before proceeding. No funds are moved and no provider wallets are deleted.
-        Invoice, payment and transaction history and unrelated settings remain. Outstanding Flow attempts or legacy transfers block reset.
+        Invoice, payment and transaction history and unrelated settings remain. Outstanding Flow attempts or legacy transfers in this store block reset.
+        An expired BTCPay invoice does not prove that its provider payment is reconciled; wait for provider reconciliation before retrying.
         There is no saved profile to switch back to. Stop all older plugin instances before upgrading.</p>
     <form method="post" asp-action="ResetNetwork" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
         <input type="hidden" name="useBaseSepoliaTestnet" value="@((!Model.SavedTestnet).ToString().ToLowerInvariant())" />
