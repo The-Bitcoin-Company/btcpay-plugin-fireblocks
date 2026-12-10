@@ -110,7 +110,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.403** and **BTCPay v2.4.7** source pin as CI.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.1` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.2` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -351,15 +351,15 @@ destination, and transaction ID. Its details retain the Flow/attempt IDs, Solana
 decimal and atomic token amounts, settlement timestamp, and requested USD separately. USDC is accounted
 at a fixed 1:1 USDC/USD policy; no exchange conversion is performed.
 
-| Situation | Behavior |
-| --- | --- |
+| Situation                               | Behavior                                                                                                                                                                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Defensive partial/underpayment handling | Record only exact completed settlement evidence; BTCPay applies partial accounting. Dynamic documents short payments as rejected in payment mode; fake short settlements test accounting defensively, not actual provider behavior. |
-| Overpayment | Record the full exact amount; BTCPay applies its normal overpaid exception/status behavior. |
-| Expired link/late settlement | Do not discard authoritative funds evidence. BTCPay applies its normal late-payment behavior rather than treating execution time as settlement. |
-| Multiple attempts | Reconcile each stored Flow binding independently; each distinct verified transaction can be a payment, subject to BTCPay idempotence. |
-| Risk review/hold | Keep the attempt outstanding without a payment; a later authoritative acceptable risk state can settle it. |
-| Failed/cancelled Flow | Do not record a payment even if stale or contradictory webhook data claims execution/settlement progress. |
-| Duplicate/out-of-order event | Deduplicate the receipt and read current provider state; never replay webhook transitions. |
+| Overpayment                             | Record the full exact amount; BTCPay applies its normal overpaid exception/status behavior.                                                                                                                                         |
+| Expired link/late settlement            | Do not discard authoritative funds evidence. BTCPay applies its normal late-payment behavior rather than treating execution time as settlement.                                                                                     |
+| Multiple attempts                       | Reconcile each stored Flow binding independently; each distinct verified transaction can be a payment, subject to BTCPay idempotence.                                                                                               |
+| Risk review/hold                        | Keep the attempt outstanding without a payment; a later authoritative acceptable risk state can settle it.                                                                                                                          |
+| Failed/cancelled Flow                   | Do not record a payment even if stale or contradictory webhook data claims execution/settlement progress.                                                                                                                           |
+| Duplicate/out-of-order event            | Deduplicate the receipt and read current provider state; never replay webhook transitions.                                                                                                                                          |
 
 ### Operational diagnostics
 
