@@ -85,14 +85,14 @@ public sealed class BtcPayFlowPaymentRecorder(
         FlowSettlementEvidence evidence,
         FireblocksPaymentMethodHandler handler)
     {
-        if (payment.Value != evidence.TokenAmount || payment.Destination != evidence.Destination)
+        if (payment.Value != evidence.TokenAmount || !FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, payment.Destination, evidence.Destination))
             return false;
         var details = payment.GetDetails<FireblocksPaymentDetails>(handler);
         return details.AttemptId == attempt.Id && details.FlowId == attempt.FlowId &&
             details.TransactionId == evidence.TransactionId && details.AmountAtomic == evidence.AmountAtomic &&
             details.Asset == FireblocksStoreConfig.UsdcSymbol && details.Network == Profile(attempt).ChainName &&
             details.ChainId == Profile(attempt).ChainId &&
-            details.TokenAddress == Profile(attempt).TokenAddress && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
+            FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, details.TokenAddress, Profile(attempt).TokenAddress) && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
     }
 
     private static FireblocksStoreConfig Profile(FlowPaymentAttempt attempt)

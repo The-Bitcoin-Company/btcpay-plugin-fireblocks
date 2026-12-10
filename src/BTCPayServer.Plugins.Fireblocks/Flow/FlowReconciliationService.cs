@@ -205,11 +205,11 @@ public sealed class FlowReconciliationService(
 
         var settlement = snapshot.Settlement!;
         var expectedDestination = request.DestinationConfig.Destinations[0];
-        if (!string.Equals(settlement.Destination, expectedDestination.Identifier, StringComparison.Ordinal) ||
+        if (!FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.Destination, expectedDestination.Identifier) ||
             !string.Equals(settlement.ChainName, profile.ChainName, StringComparison.Ordinal) ||
             !string.Equals(settlement.ChainId, profile.ChainId, StringComparison.Ordinal) ||
             !string.Equals(settlement.Symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal) ||
-            !string.Equals(settlement.TokenAddress, profile.TokenAddress, StringComparison.Ordinal) ||
+            !FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.TokenAddress, profile.TokenAddress) ||
             settlement.TokenDecimals != FireblocksStoreConfig.UsdcDecimals)
             return (null, "Settlement asset, network, token, precision, or destination does not match the original profile.");
         if (settlement.TransactionId is not { Length: > 0 and <= 128 } transactionId ||
@@ -250,12 +250,12 @@ public sealed class FlowReconciliationService(
         expected?.Strategy == actual?.Strategy &&
         expected?.Settlements is [{ } left] && actual?.Settlements is [{ } right] &&
         left.ChainName == right.ChainName && left.ChainId == right.ChainId &&
-        left.Symbol == right.Symbol && left.TokenAddress == right.TokenAddress &&
+        left.Symbol == right.Symbol && FireblocksStoreConfig.AddressEquals(left.ChainName, left.TokenAddress, right.TokenAddress) &&
         left.TokenDecimals == right.TokenDecimals;
 
     private static bool DestinationConfigEquals(FlowDestinationConfig? expected, FlowDestinationConfig? actual) =>
         expected?.Destinations is [{ } left] && actual?.Destinations is [{ } right] &&
-        left.ChainName == right.ChainName && left.Type == right.Type && left.Identifier == right.Identifier;
+        left.ChainName == right.ChainName && left.Type == right.Type && FireblocksStoreConfig.AddressEquals(left.ChainName, left.Identifier, right.Identifier);
 
     private static bool TryParseAmount(
         string? rawAmount,

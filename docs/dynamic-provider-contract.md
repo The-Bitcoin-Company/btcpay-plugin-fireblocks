@@ -6,7 +6,9 @@ This is a documentation-backed contract review, not a production acceptance resu
 provider calls, source attachment, quote, signing, broadcast, payment, or transfer were performed.
 Issue #10's settlement implementation is present via merged PR #12.
 
-Authoritative sources (Dynamic-maintained, retrieved 2026-11-04):
+Authoritative sources (Dynamic-maintained; initial contract retrieved 2026-11-04, testnet/API guide rechecked for 0.1.3):
+
+- [Supported chains / testnets](https://www.dynamic.xyz/docs/flow/supported-chains#testnets): EVM Base Sepolia `84532`, Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`; API guide documents top-level `disableSwaps: true` for same-token checkout. See the [staging design and pending human release gate](base-sepolia.md).
 
 - [API guide](https://www.dynamic.xyz/docs/flow/api.md): base URL, authentication, paths,
   creation/read envelopes, amount units, server-only fields and Solana chain identity.
@@ -46,7 +48,7 @@ non-payment responses and signed test deliveries with provider-approved access b
 
 - Base: `https://app.dynamic.xyz/api/v0`. Environment is a path parameter, not a separate sandbox
   hostname. No alternate regional or staging base has been verified. The API guide documents Base
-  Sepolia as the supported testnet, not Solana devnet; this plugin remains Solana mainnet-only.
+  Sepolia as the supported testnet, not Solana devnet. Version 0.1.3 retains live Solana mainnet as the default and adds an explicit fixed Base Sepolia opt-in. The [canonical configuration reference](../README.md#fireblocks-flow-configuration) defines activation and reset; there is no separate testnet endpoint or server-wallet prerequisite.
 - Create: `POST /server/{environmentId}/payment-links`, JSON body. Amount is a decimal USD string;
   settlement/destination configuration, memo, `expiresIn` (seconds), and `baseUrl` match the existing
   request factory. Mode is implicitly `payment`, not a request field. Response is `{flow, paymentUrl}`.
@@ -102,11 +104,11 @@ UI payment-method filtering is not an API enforcement boundary.
 | - | - |
 | Authenticated environment path + `id` | Immutable attempt environment/Flow binding; the documented read does not contain `environmentId` |
 | `mode`, `memo.invoiceId`, `memo.paymentAttemptId` | Require payment mode and exact stored invoice/attempt correlation |
-| `settlementConfig`, `destinationConfig` | Compare with immutable creation JSON; exactly one USDC/Solana destination |
+| `settlementConfig`, `destinationConfig` | Compare with immutable creation JSON; exactly one USDC destination on the attempt's original fixed profile |
 | `settlementState` + `executionState` + `riskState` | Require completed / source_confirmed / cleared before reservation |
 | `settlement.amount` | **Integer smallest units**, not decimal USDC. Normalize `25000000` → `25` USDC exactly with six decimals; retain atomic string |
-| `settlement.toToken`, `settlement.toTokenInfo.symbol/decimals` | Exact USDC mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, `USDC`, six decimals |
-| `toChainName`, `settlement.toChainId` | Require `SOL` / `101`; never infer delivery network from the payer's source |
+| `settlement.toToken`, `settlement.toTokenInfo.symbol/decimals` | Original profile token: live mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` or Base Sepolia contract `0x036CbD53842c5426634e7929541eC2318f3dCF7e`; `USDC`, six decimals |
+| `toChainName`, `settlement.toChainId` | Require original profile `SOL` / `101` (live) or `EVM` / `84532` (test); never infer delivery network from the payer's source |
 | `settlement.toAddress` | Exact original merchant destination, not a quote or browser-supplied value |
 | `settlementTxHash` | Delivery transaction identity reserved/idempotently recorded; **never `txHash`**, which identifies source funding |
 | `settlement.completedAt` | Optional provider completion timestamp; existing receipt-time fallback remains distinct |
@@ -115,19 +117,20 @@ UI payment-method filtering is not an API enforcement boundary.
 Amount, token metadata, and settlement hash can be absent even for a completed flow. This plugin
 fails closed when required evidence is missing: it has **no on-chain verification fallback**. A new
 unknown execution or risk state also cannot credit funds. Reservation, exact amount checks, BTCPay
-payment insertion, restart recovery, and the fixed 1:1 USDC/USD accounting policy remain unchanged.
+payment insertion, restart recovery, and the fixed 1:1 USDC/USD accounting policy remain unchanged for live mode. Test mode also requires delivered token amount to equal the requested USD amount exactly, and the real recorder requires the invoice prompt and immutable attempt to belong to the same profile. Payment details retain that original network, chain ID and token address.
 
 Dynamic describes `completed` as delivered and ready for fulfillment. The inspected documentation
-does **not** specify a Solana commitment level, minimum confirmation count, fork/reorg guarantee, or
-finalized slot. `confirmations` on the flow is not documented as destination finality. Do not present
+does **not** specify an independently verified destination finality guarantee. For live Solana, it does not specify a commitment level, minimum confirmation count, fork/reorg guarantee, or finalized slot. `confirmations` on the flow is not documented as destination finality. Do not present
 this integration as independently verifying Solana `finalized` commitment. Obtain a written provider
 finality guarantee or separately approve an RPC verification design before real-value acceptance.
 
-The fake under/overpayment exercises remain defensive accounting tests, not claims that Dynamic
+The live-profile HTTP fake under/overpayment exercises remain defensive accounting tests, not claims that Dynamic
 payment mode accepts short payments: the guide says short `payment` flows do not settle, whereas
 `deposit` mode can settle short. No deposit mode support is added here.
 
-## Remaining provider questions / acceptance prerequisites
+## Remaining provider questions / real-value acceptance prerequisites
+
+These questions do not block implementation, review or delivery of the non-release Base Sepolia staging package. Before tagging/publishing 0.1.3 the operator must complete the [hosted same-token testnet payment gate](base-sepolia.md#install-and-operator-owned-release-gate); production acceptance additionally requires the evidence below.
 
 1. Confirm deployed tenant schema against the documented v0/OpenAPI differences above; obtain a
    non-payment hosted-link response and authenticated initiated-flow read with a scoped test token.

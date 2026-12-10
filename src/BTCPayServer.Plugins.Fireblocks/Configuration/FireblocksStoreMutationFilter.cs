@@ -1,4 +1,6 @@
 using BTCPayServer.Services.Stores;
+using BTCPayServer.Plugins.Fireblocks.Controllers;
+using BTCPayServer.Controllers.Greenfield;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -15,7 +17,11 @@ public sealed class FireblocksStoreMutationFilter(IFireblocksStoreGuard guard, S
     {
         var http = context.HttpContext;
         var store = http.GetStoreDataOrNull();
-        if (store is null || HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method))
+        var isFireblocksController = context.Controller is UIFireblocksController;
+        var isFireblocksPaymentMethod = context.Controller is GreenfieldStorePaymentMethodsController &&
+            string.Equals(context.RouteData.Values["paymentMethodId"]?.ToString(), "FIREBLOCKS-FLOW", StringComparison.OrdinalIgnoreCase);
+        if ((!isFireblocksController && !isFireblocksPaymentMethod) || store is null ||
+            HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method))
         {
             await next();
             return;

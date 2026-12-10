@@ -44,10 +44,8 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
         var store = await context.Stores.AsNoTracking().SingleAsync(s => s.Id == storeId, cancellationToken);
         var token = store.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, onlyEnabled: true);
         var current = token is null ? null : FireblocksStoreConfig.Parse(token, JsonSerializer.CreateDefault());
-        if (current is null || current.SetupId != supplied.SetupId ||
-            current.UseBaseSepoliaTestnet != supplied.UseBaseSepoliaTestnet ||
-            current.SolanaDestinationAddress != supplied.SolanaDestinationAddress ||
-            current.EnvironmentId != supplied.EnvironmentId || current.ApiEndpoint != supplied.ApiEndpoint)
+        if (current is null || !JToken.DeepEquals(
+            current.ToStorageToken(JsonSerializer.CreateDefault()), supplied.ToStorageToken(JsonSerializer.CreateDefault())))
             throw new FlowPaymentCreationException("Fireblocks setup changed or checkout is disabled. Reload the invoice before trying again.", false);
     }
 
@@ -70,6 +68,8 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
         var settings = await context.StoreSettings.Where(s => s.StoreId == storeId && s.Name.StartsWith("Fireblocks.")).ToListAsync(cancellationToken);
         var legacy = settings.SingleOrDefault(s => s.Name == "Fireblocks.VaultSweeps");
         var records = ReadReconciledRecords(legacy?.Value);
+        if (ReadResolvedCollectionHistory(settings.SingleOrDefault(s => s.Name == "Fireblocks.CollectionVault")?.Value) is { } collectionHistory)
+            records.Add(collectionHistory);
         // Transaction records are history, never a restorable configuration profile.
         if (records.Count != 0)
         {
@@ -91,6 +91,32 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
         store.SetStoreBlob(blob);
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    public static JObject? ReadResolvedCollectionHistory(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            var binding = JObject.Parse(json);
+            JToken? Field(string name) => binding.GetValue(name, StringComparison.OrdinalIgnoreCase);
+            if ((string?)Field("State") != "Success" || (bool?)Field("WalletConfirmed") != true ||
+                string.IsNullOrEmpty((string?)Field("VaultAccountId")) ||
+                (bool?)Field("ActivationRequired") == true || (bool?)Field("ActivationFailed") == true ||
+                !string.IsNullOrEmpty((string?)Field("ActivationRetryKey")))
+                throw new InvalidOperationException("Reset is blocked while legacy collection provisioning or activation still needs reconciliation.");
+            // Preserve only historical identities, not the ready binding, address,
+            // credential, signer material or an object a legacy worker could restore.
+            var identifiers = new JObject();
+            foreach (var name in new[] { "OperationId", "CreatedAt", "Environment", "WorkspaceFingerprint", "AssetId",
+                "VaultAccountId", "AccountAttemptAt", "WalletKey", "WalletAttemptAt", "ActivationTransactionId", "ActivationRetryAt" })
+                if (Field(name) is { } value) identifiers[name] = value.DeepClone();
+            return new JObject { ["Kind"] = "CollectionProvisioning", ["Identifiers"] = identifiers };
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidCastException)
+        {
+            throw new InvalidOperationException("Legacy collection history could not be verified; reconcile it before resetting.");
+        }
     }
 
     public static JArray ReadReconciledRecords(string? json)

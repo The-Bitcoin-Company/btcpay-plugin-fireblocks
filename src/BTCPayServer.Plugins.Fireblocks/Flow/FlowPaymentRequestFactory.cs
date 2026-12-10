@@ -12,7 +12,7 @@ public static class FlowPaymentRequestFactory
             UseBaseSepoliaTestnet = settlement is [{ ChainName: "EVM", ChainId: FireblocksStoreConfig.BaseSepoliaChainId }]
         };
         return settlement is [{ } token] && token.ChainName == profile.ChainName &&
-            token.ChainId == profile.ChainId && token.TokenAddress == profile.TokenAddress &&
+            token.ChainId == profile.ChainId && FireblocksStoreConfig.AddressEquals(profile.ChainName, token.TokenAddress, profile.TokenAddress) &&
             token.Symbol == FireblocksStoreConfig.UsdcSymbol && token.TokenDecimals == FireblocksStoreConfig.UsdcDecimals &&
             (!profile.UseBaseSepoliaTestnet || request.DisableSwaps == true) &&
             request.DestinationConfig?.Destinations is [{ } destination] &&

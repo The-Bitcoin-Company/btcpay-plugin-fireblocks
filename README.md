@@ -1,6 +1,6 @@
 # BTCPay Server Fireblocks plugin
 
-Creates hosted Fireblocks Flow payment links for BTCPay USD invoices, reconciles Dynamic execution/settlement/risk state, and records USDC/Solana settlements through BTCPay's payment services. Execution progress and browser returns never mark an invoice paid.
+Creates hosted Fireblocks Flow payment links for BTCPay USD invoices, reconciles Dynamic execution/settlement/risk state, and records profile-bound USDC settlements through BTCPay's payment services (Solana mainnet by default, Base Sepolia only by explicit staging opt-in). Execution progress and browser returns never mark an invoice paid.
 
 **Provider verification:** the integration now follows Dynamic's published v0 contract. Tenant interactions
 and Solana finality guarantees remain unverified; this is not real-value acceptance. See the
@@ -333,15 +333,15 @@ Before accounting, reconciliation requires all of the following from the authori
 
 - exact store/invoice/attempt/Flow binding, environment, payment mode, and memo correlation;
 - settlement and destination configuration identical to the immutable creation request;
-- Solana `SOL`/`101`, USDC symbol and mint, six decimals, and the original merchant destination;
-- settlement status `completed`, usable Solana transaction evidence, and a positive exact token amount;
+- the attempt's original fixed profile: live Solana `SOL`/`101` and mainnet USDC mint, or test EVM/`84532` and Circle Base Sepolia test-USDC contract; `USDC`, six decimals, and the original merchant destination;
+- settlement status `completed`, usable destination-chain settlement transaction evidence, and a positive exact token amount. Test mode additionally requires exact same-token amount equality with the invoice request at 1:1; test funds cannot credit a live-profile prompt;
 - execution state `source_confirmed` and risk state exactly `cleared`, also permitted by the store allowlist.
   `source_confirmed` alone, source-token transfers, execution completion, and browser returns are not merchant settlement.
 
 The server read is a bare Flow object. Delivered `settlement.amount` is an atomic-unit integer string;
 `25000000` is **25 USDC**, not 25 million USDC. Delivery identity is `settlementTxHash`, not source `txHash`.
 Missing required delivered amount, hash, asset metadata, or destination leaves the attempt unaccounted.
-The provider's `completed` state is not independent proof of Solana `finalized` commitment; see the open finality question.
+The provider's `completed` state is not independent on-chain finality verification. For the live profile it is not proof of Solana `finalized` commitment; see the open finality question. Testnet settlement is not evidence of real-value readiness.
 
 One transaction and exact amount are reserved per attempt with a database concurrency check. A repeated
 settlement uses BTCPay's payment primary key for idempotence; changed evidence cannot add another payment
@@ -350,14 +350,14 @@ followed by its normal received-payment event and invoice watcher. The plugin ne
 manual mark-paid operation.
 
 BTCPay's payment row uses currency `USDC`, six-decimal divisibility, the exact token amount, merchant
-destination, and transaction ID. Its details retain the Flow/attempt IDs, Solana chain and mint, exact
+destination, and transaction ID. Its details retain the Flow/attempt IDs, original network, `chainId` and `tokenAddress`, exact
 decimal and atomic token amounts, settlement timestamp, and requested USD separately. USDC is accounted
 at a fixed 1:1 USDC/USD policy; no exchange conversion is performed.
 
 | Situation                               | Behavior                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Defensive partial/underpayment handling | Record only exact completed settlement evidence; BTCPay applies partial accounting. Dynamic documents short payments as rejected in payment mode; fake short settlements test accounting defensively, not actual provider behavior. |
-| Overpayment                             | Record the full exact amount; BTCPay applies its normal overpaid exception/status behavior.                                                                                                                                         |
+| Defensive partial/underpayment handling | Live profile: record only exact completed settlement evidence; BTCPay applies partial accounting. Test profile: mismatched same-token amounts remain unaccounted. Dynamic documents short payments as rejected in payment mode; fake short settlements test accounting defensively, not actual provider behavior. |
+| Overpayment                             | Live profile: record the full exact amount; BTCPay applies its normal overpaid exception/status behavior. Test profile: mismatched same-token amounts remain unaccounted.                                                                                                                                         |
 | Expired link/late settlement            | Do not discard authoritative funds evidence. BTCPay applies its normal late-payment behavior rather than treating execution time as settlement.                                                                                     |
 | Multiple attempts                       | Reconcile each stored Flow binding independently; each distinct verified transaction can be a payment, subject to BTCPay idempotence.                                                                                               |
 | Risk review/hold                        | Keep the attempt outstanding without a payment; a later authoritative acceptable risk state can settle it.                                                                                                                          |
@@ -387,7 +387,7 @@ backup/migration, monitoring, and operational runbooks against the actual provid
 ### Local fake provider and failure modes
 
 `./dev/up.sh` starts `flow-fake` on loopback port `14143` and seeds development-only API/webhook secrets.
-The fake validates the same USD/USDC-Solana/expiry/correlation request shape, returns hosted links, serves
+The development HTTP fake is live-profile-only: it validates the USD/USDC-Solana/expiry/correlation request shape, returns hosted links, serves
 authoritative Flow state, and can send signed execution/settlement/risk notifications. Restarting BTCPay
 preserves the invoice/attempt/Flow binding. Restarting only the fake clears its in-memory provider state,
 which intentionally leaves old attempts with retryable not-found diagnostics. To inspect attempts directly:

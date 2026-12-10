@@ -73,6 +73,13 @@ public sealed class BaseSepoliaConfigurationTests
     }
 
     [Fact]
+    public void OnlyEvmHexadecimalComparisonIgnoresCase()
+    {
+        Assert.True(FireblocksStoreConfig.AddressEquals("EVM", FireblocksStoreConfig.BaseSepoliaUsdc, FireblocksStoreConfig.BaseSepoliaUsdc.ToLowerInvariant()));
+        Assert.False(FireblocksStoreConfig.AddressEquals("SOL", FireblocksStoreConfig.UsdcMint, FireblocksStoreConfig.UsdcMint.ToLowerInvariant()));
+    }
+
+    [Fact]
     public void UpgradeDefaultsLiveAndSecretsStayWriteOnly()
     {
         var handler = new FireblocksPaymentMethodHandler(null!);

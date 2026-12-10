@@ -19,16 +19,10 @@
         <span asp-validation-for="UseBaseSepoliaTestnet" class="text-danger"></span>
         <div class="form-text">Choose at setup. On a configured store, changing this switch and saving cannot change the network; use the confirmed reset below. Previewing or cancelling never changes saved settings.</div>
     </div>
-    @if (Model.UseBaseSepoliaTestnet)
-    {
-        <p class="alert alert-warning">TEST MODE — EVM / Base Sepolia (84532), Circle test USDC (6 decimals), same-token checkout only (swaps disabled).
-            Enter your EVM receiving address (0x + 40 hex digits). Pay a staging invoice from a payer wallet holding Base Sepolia test USDC
-            (<code>0x036CbD53842c5426634e7929541eC2318f3dCF7e</code>) and Base Sepolia ETH for gas. Never use mainnet funds. No server wallet is needed.</p>
-    }
-    else
-    {
-        <p class="alert alert-info">LIVE MODE — Solana mainnet USDC. Enter your ordinary base58 Solana receiving address and verify ownership and network yourself.</p>
-    }
+    <p id="fireblocks-test-guidance" hidden="@(!Model.UseBaseSepoliaTestnet)" class="alert alert-warning">Selected TEST MODE — EVM / Base Sepolia (84532), Circle test USDC (6 decimals), same-token checkout only (swaps disabled).
+        Enter your EVM receiving address (0x + 40 hex digits). Pay a staging invoice from a payer wallet holding Base Sepolia test USDC
+        (<code>0x036CbD53842c5426634e7929541eC2318f3dCF7e</code>) and Base Sepolia ETH for gas. Never use mainnet funds. No server wallet is needed.</p>
+    <p id="fireblocks-live-guidance" hidden="@(Model.UseBaseSepoliaTestnet)" class="alert alert-info">Selected LIVE MODE — Solana mainnet USDC. Enter your ordinary base58 Solana receiving address and verify ownership and network yourself.</p>
     <p class="form-text">Ask Dynamic to enable Flow and hosted payment links for your environment. Use a server token with <code>flow.write</code> and Flow read access.
         Register the hosted page's origin (normally <code>https://pay.dynamicauth.com</code>) in the environment's allowed CORS origins.</p>
     <label class="form-label" for="store-webhook-url">Store webhook URL (select and copy)</label>
@@ -93,6 +87,7 @@
 {
     <hr />
     <h3>Reset Fireblocks setup and change network</h3>
+    <p>Saved network: @(Model.SavedTestnet ? "Base Sepolia testnet" : "Solana mainnet"). The switch above previews guidance only until an authorized save; it cannot change this configured network.</p>
     <p class="text-danger">This disables checkout and clears all local Fireblocks credentials, addresses, signer and sweep settings.
         You lose local signing access: keep your recovery package and passphrase before proceeding. No funds are moved and no provider wallets are deleted.
         Invoice, payment and transaction history and unrelated settings remain. Outstanding Flow attempts or legacy transfers block reset.
@@ -107,3 +102,14 @@
         <a asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]" class="btn btn-secondary">Cancel</a>
     </form>
 }
+<script>
+    (() => {
+        const toggle = document.getElementById('UseBaseSepoliaTestnet');
+        const updateGuidance = () => {
+            document.getElementById('fireblocks-test-guidance').hidden = !toggle.checked;
+            document.getElementById('fireblocks-live-guidance').hidden = toggle.checked;
+        };
+        toggle.addEventListener('change', updateGuidance);
+        updateGuidance();
+    })();
+</script>

@@ -111,7 +111,13 @@ public class FlowReconciliationServiceTests
         json["settlement"]!["toAddress"] = request.DestinationConfig.Destinations[0].Identifier;
         json["toChainName"] = profile.ChainName;
         json["settlement"]!["toChainId"] = profile.ChainId;
-        json["settlement"]!["toToken"] = profile.TokenAddress;
+        json["settlement"]!["toToken"] = testnet ? profile.TokenAddress.ToLowerInvariant() : profile.TokenAddress;
+        if (testnet)
+        {
+            json["settlement"]!["toAddress"] = request.DestinationConfig.Destinations[0].Identifier.ToLowerInvariant();
+            json["destinationConfig"]!["destinations"]![0]!["identifier"] = request.DestinationConfig.Destinations[0].Identifier.ToLowerInvariant();
+            json["settlementConfig"]!["settlements"]![0]!["tokenAddress"] = profile.TokenAddress.ToLowerInvariant();
+        }
         var wire = System.Text.Json.JsonSerializer.Deserialize<DynamicFlowResponse>(json.ToJsonString(),
             new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         var recorder = new FakePaymentRecorder();
@@ -456,7 +462,7 @@ public class FlowReconciliationServiceTests
     {
         var config = TestData.Config();
         config.UseBaseSepoliaTestnet = testnet;
-        if (testnet) config.SolanaDestinationAddress = "0x1111111111111111111111111111111111111111";
+        if (testnet) config.SolanaDestinationAddress = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD";
         return new FlowPaymentAttempt
         {
             Id = id,

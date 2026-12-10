@@ -130,6 +130,10 @@ public sealed class FireblocksStoreConfig
             errors.Add(new(field, $"{displayName} must use HTTPS unless the explicitly enabled local fake is in use."));
     }
 
+    // Hexadecimal case does not change an EVM address; Solana base58 remains case-sensitive.
+    public static bool AddressEquals(string chainName, string? expected, string? actual) =>
+        string.Equals(expected, actual, chainName == "EVM" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
     public static bool IsValidEvmAddress(string value) =>
         value.Length == 42 && value.StartsWith("0x", StringComparison.Ordinal) &&
         value[2..].All(char.IsAsciiHexDigit) && value[2..].Any(c => c != '0');

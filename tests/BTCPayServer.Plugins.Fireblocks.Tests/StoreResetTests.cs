@@ -122,6 +122,108 @@ public sealed class StoreResetTests(ResetDatabase database) : IClassFixture<Rese
     }
 
     [Theory]
+    [InlineData("ApiCredential")]
+    [InlineData("WebhookSecret")]
+    [InlineData("HostedPaymentBaseUrl")]
+    [InlineData("PaymentExpiryMinutes")]
+    [InlineData("AcceptedRiskStates")]
+    public async Task AdmissionRejectsEveryStaleConfigurationField(string field)
+    {
+        var id = await Seed(false);
+        var stale = await Config(id);
+        var current = await Config(id);
+        var property = typeof(FireblocksStoreConfig).GetProperty(field)!;
+        property.SetValue(current, field == "PaymentExpiryMinutes" ? 30 : field == "HostedPaymentBaseUrl" ? "https://different.example" : "rotated-value");
+        await using var db = database.Stores.CreateContext();
+        var store = await db.Stores.FindAsync(id);
+        store!.SetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, current.ToStorageToken(JsonSerializer.CreateDefault()));
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<FlowPaymentCreationException>(() => Guard().AssertCurrentAsync(id, stale));
+    }
+
+    [Theory]
+    [InlineData("Pending")]
+    [InlineData("Error")]
+    [InlineData("Unknown")]
+    public async Task UnresolvedCollectionProvisioningBlocksReset(string state)
+    {
+        var id = await Seed(false);
+        await using var db = database.Stores.CreateContext();
+        db.StoreSettings.Add(new StoreSettingData { StoreId = id, Name = "Fireblocks.CollectionVault",
+            Value = new JObject { ["State"] = state, ["OperationId"] = "operation", ["AccountAttemptAmbiguous"] = true,
+                ["ActivationRetryKey"] = "activation-retry" }.ToString() });
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Guard().ResetAsync(id, true, true));
+        Assert.NotEmpty((await Config(id)).ApiCredential);
+        Assert.Contains("activation-retry", (await db.StoreSettings.AsNoTracking().SingleAsync(s => s.StoreId == id && s.Name == "Fireblocks.CollectionVault")).Value);
+    }
+
+    [Fact]
+    public async Task ResolvedCollectionIdentitiesAreHistoryNotRestorableSetup()
+    {
+        var id = await Seed(false);
+        await using var db = database.Stores.CreateContext();
+        db.StoreSettings.Add(new StoreSettingData { StoreId = id, Name = "Fireblocks.CollectionVault",
+            Value = "{\"State\":\"Success\",\"WalletConfirmed\":true,\"OperationId\":\"operation\",\"VaultAccountId\":\"vault-id\",\"WalletKey\":\"wallet-idempotency-key\",\"ActivationTransactionId\":\"activation-tx\",\"Address\":\"old-address\",\"UnexpectedSecret\":\"do-not-archive\"}" });
+        await db.SaveChangesAsync();
+        await Guard().ResetAsync(id, true, true);
+        var history = await db.StoreSettings.AsNoTracking().SingleAsync(s => s.StoreId == id && s.Name == "Fireblocks.TransactionHistory");
+        Assert.Contains("activation-tx", history.Value);
+        Assert.Contains("operation", history.Value);
+        Assert.Contains("vault-id", history.Value);
+        Assert.Contains("wallet-idempotency-key", history.Value);
+        Assert.DoesNotContain("old-address", history.Value);
+        Assert.DoesNotContain("do-not-archive", history.Value);
+        Assert.DoesNotContain("Success", history.Value);
+        Assert.False(await db.StoreSettings.AnyAsync(s => s.StoreId == id && s.Name == "Fireblocks.CollectionVault"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealRecorderRejectsAttemptForOppositeProfileInvoice(bool attemptTestnet)
+    {
+        var id = await Seed(attemptTestnet);
+        var config = await Config(id);
+        var handler = new FireblocksPaymentMethodHandler(null!);
+        var invoiceId = Guid.NewGuid().ToString("N");
+        var invoice = new BTCPayServer.Services.Invoices.InvoiceEntity
+        {
+            Id = invoiceId, StoreId = id, Currency = "USD", Price = 25m,
+            Version = BTCPayServer.Services.Invoices.InvoiceEntity.Lastest_Version,
+            Status = BTCPayServer.Client.Models.InvoiceStatus.New
+        };
+        invoice.AddRate(new BTCPayServer.Rating.CurrencyPair("USD", "USD"), 1m);
+        invoice.AddRate(new BTCPayServer.Rating.CurrencyPair("USDC", "USD"), 1m);
+        invoice.SetPaymentPrompt(handler.PaymentMethodId, new BTCPayServer.Services.Invoices.PaymentPrompt
+        {
+            Currency = "USD", Divisibility = 2, RateDivisibility = 2,
+            Details = JObject.FromObject(new FireblocksPaymentPromptDetails
+            {
+                AttemptId = "attempt", FlowId = "flow", PaymentUrl = "https://pay.example/fixture", RequestedUsd = 25m,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeSeconds(), UseBaseSepoliaTestnet = !attemptTestnet
+            }, handler.Serializer)
+        });
+        await using var db = database.Stores.CreateContext();
+        var row = new InvoiceData { Id = invoiceId, StoreDataId = id, Status = "New" };
+        row.SetBlob(invoice);
+        db.Invoices.Add(row);
+        await db.SaveChangesAsync();
+        var attempt = new FlowPaymentAttempt
+        {
+            Id = "attempt", StoreId = id, InvoiceId = invoiceId, AttemptNumber = 1, State = FlowAttemptState.Created,
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(15), RequestedUsd = 25m,
+            ApiEndpoint = config.ApiEndpoint, EnvironmentId = config.EnvironmentId, FlowId = "flow",
+            CreationRequest = System.Text.Json.JsonSerializer.Serialize(FlowPaymentRequestFactory.Create(config, invoiceId, "attempt", 25m, 900))
+        };
+        // Null downstream payment service deliberately proves the guard returns before any insertion call.
+        var recorder = new BtcPayFlowPaymentRecorder(new BTCPayServer.Services.Invoices.InvoiceRepository(database.Stores, null!), null!, handler, null!);
+        var evidence = new FlowSettlementEvidence("tx", "25", "25000000", 25m, DateTimeOffset.UtcNow, config.SolanaDestinationAddress, DateTimeOffset.UtcNow);
+        Assert.Equal(FlowPaymentRecordResult.Conflict, await recorder.RecordAsync(attempt, evidence));
+        Assert.False(await db.Payments.AnyAsync(p => p.InvoiceDataId == invoiceId));
+    }
+
+    [Theory]
     [InlineData(FlowAttemptState.Creating)]
     [InlineData(FlowAttemptState.Uncertain)]
     [InlineData(FlowAttemptState.Created)]
