@@ -5,7 +5,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Product>BTCPay Server Fireblocks</Product>
     <Description>Fireblocks Flow hosted payment links for BTCPay Server.</Description>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
