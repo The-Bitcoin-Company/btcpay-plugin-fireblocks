@@ -33,11 +33,9 @@ public sealed class StoreMutationFilterTests(ResetDatabase database) : IClassFix
         action();
         return Task.FromResult(new ActionExecutedContext(context, [], context.Controller));
     };
-    private FireblocksStoreMutationFilter Filter()
-    {
-        var stores = new StoreRepository(database.Stores, new JsonSerializerSettings(), null!, null!);
-        return new FireblocksStoreMutationFilter(new FireblocksStoreGuard(database.Stores, database, new HttpContextAccessor()), stores);
-    }
+    private StoreRepository Stores() => new(database.Stores, new JsonSerializerSettings(), new EventAggregator(new BTCPayServer.Logging.Logs()), null!);
+    private FireblocksStoreGuard Guard() => new(database.Stores, database, new HttpContextAccessor());
+    private FireblocksStoreMutationFilter Filter() => new(Guard(), Stores());
     private async Task<StoreData> Seed()
     {
         var handler = new FireblocksPaymentMethodHandler(null!);
@@ -89,17 +87,90 @@ public sealed class StoreMutationFilterTests(ResetDatabase database) : IClassFix
         Assert.True(called);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UnrelatedMutationsAreNotLockedOrReloaded(bool genericPaymentMethod)
+    [Fact]
+    public async Task ReadOnlyHostRequestsAreNotLockedOrReloaded()
     {
         var store = new StoreData { Id = "unrelated" };
-        var controller = genericPaymentMethod ? (object)new GreenfieldStorePaymentMethodsController(null!, null!, null!, null!) : new object();
-        var context = Context(controller, "PUT", "BTC-CHAIN", store);
+        var context = Context(new object(), "GET", "BTC-CHAIN", store);
         var called = false;
         await new FireblocksStoreMutationFilter(null!, null!).OnActionExecutionAsync(context, Next(context, () => called = true));
         Assert.True(called);
         Assert.Same(store, context.HttpContext.GetStoreData());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleUnrelatedFullRowWriteCannotRestoreResetSecrets(bool genericPaymentMethod)
+    {
+        var stale = await Seed();
+        await Guard().ResetAsync(stale.Id, true, true);
+        var controller = genericPaymentMethod ? (object)new GreenfieldStorePaymentMethodsController(null!, null!, null!, null!) : new object();
+        var context = Context(controller, "PUT", "BTC-CHAIN", stale);
+        await Filter().OnActionExecutionAsync(context, async () =>
+        {
+            var refreshed = context.HttpContext.GetStoreData();
+            refreshed.StoreName = "unrelated update";
+            // The real host method overwrites every scalar, including Fireblocks token and checkout exclusion.
+            await Stores().UpdateStore(refreshed);
+            return new ActionExecutedContext(context, [], controller);
+        });
+        var saved = (await Stores().FindStore(stale.Id))!;
+        var config = FireblocksStoreConfig.Parse(saved.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod)!, JsonSerializer.CreateDefault());
+        Assert.True(config.UseBaseSepoliaTestnet);
+        Assert.NotEmpty(config.SetupId);
+        Assert.Empty(config.ApiCredential);
+        Assert.Empty(config.WebhookSecret);
+        Assert.Empty(config.SolanaDestinationAddress);
+        Assert.Null(saved.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, onlyEnabled: true));
+        Assert.Equal("unrelated update", saved.StoreName);
+    }
+
+    [Fact]
+    public async Task UnrelatedWriteDoesNotWaitBehindSharedFlowCreationAdmission()
+    {
+        var store = await Seed();
+        await using var creationLease = await Guard().LockAsync(store.Id);
+        var context = Context(new object(), "PUT", "BTC-CHAIN", store);
+        await Filter().OnActionExecutionAsync(context, async () =>
+        {
+            context.HttpContext.GetStoreData().StoreName = "concurrent update";
+            await Stores().UpdateStore(context.HttpContext.GetStoreData());
+            return new ActionExecutedContext(context, [], context.Controller);
+        }).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("concurrent update", (await Stores().FindStore(store.Id))!.StoreName);
+    }
+
+    [Fact]
+    public async Task ResetWaitsForAdmittedHostWriteAndPreservesItsUnrelatedChange()
+    {
+        var store = await Seed();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var context = Context(new object(), "PUT", "BTC-CHAIN", store);
+        var update = Filter().OnActionExecutionAsync(context, async () =>
+        {
+            entered.SetResult();
+            await finish.Task;
+            context.HttpContext.GetStoreData().StoreName = "before reset";
+            await Stores().UpdateStore(context.HttpContext.GetStoreData());
+            return new ActionExecutedContext(context, [], context.Controller);
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reset = Guard().ResetAsync(store.Id, true, true);
+        try
+        {
+            await Task.Delay(100);
+            Assert.False(reset.IsCompleted);
+        }
+        finally { finish.SetResult(); }
+        await update;
+        await reset;
+        var saved = (await Stores().FindStore(store.Id))!;
+        Assert.Equal("before reset", saved.StoreName);
+        var config = FireblocksStoreConfig.Parse(saved.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod)!, JsonSerializer.CreateDefault());
+        Assert.True(config.UseBaseSepoliaTestnet);
+        Assert.Empty(config.ApiCredential);
+        Assert.Null(saved.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, onlyEnabled: true));
     }
 }

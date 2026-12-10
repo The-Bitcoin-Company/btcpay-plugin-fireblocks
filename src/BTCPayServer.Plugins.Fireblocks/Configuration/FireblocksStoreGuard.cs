@@ -12,7 +12,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Configuration;
 
 public interface IFireblocksStoreGuard
 {
-    Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default, bool exclusive = false);
     Task AssertCurrentAsync(string storeId, FireblocksStoreConfig supplied, CancellationToken cancellationToken = default);
     Task ResetAsync(string storeId, bool testnet, bool confirmed, CancellationToken cancellationToken = default);
 }
@@ -22,17 +22,25 @@ public interface IFireblocksStoreGuard
 public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
     IDbContextFactory<FireblocksDbContext> attempts, IHttpContextAccessor httpContext) : IFireblocksStoreGuard
 {
-    public async Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default)
+    public async Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default, bool exclusive = false)
     {
-        if (httpContext.HttpContext?.Items[FireblocksStoreMutationFilter.LeaseKey] as string == storeId)
+        if (httpContext.HttpContext?.Items[FireblocksStoreMutationFilter.LeaseKey] is FireblocksStoreMutationFilter.LeaseState active && active.StoreId == storeId)
+        {
+            if (exclusive && !active.Exclusive)
+                throw new InvalidOperationException("Fireblocks setup changes require exclusive store admission.");
             return new BorrowedLease();
+        }
         var context = CreateContext();
         try
         {
             var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
             var key = "fireblocks:" + storeId;
-            await context.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", cancellationToken);
+            if (exclusive)
+                await context.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", cancellationToken);
+            else
+                await context.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock_shared(hashtextextended({key}, 0))", cancellationToken);
             return new Lease(context, transaction);
         }
         catch { await context.DisposeAsync(); throw; }
@@ -53,7 +61,7 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
     {
         if (!confirmed)
             throw new InvalidOperationException("Confirm loss of local signing access and possession of the recovery package and passphrase before resetting.");
-        await using var lease = await LockAsync(storeId, cancellationToken);
+        await using var lease = await LockAsync(storeId, cancellationToken, exclusive: true);
         await using var flow = await attempts.CreateDbContextAsync(cancellationToken);
         if (await flow.PaymentAttempts.AnyAsync(a => a.StoreId == storeId &&
             (a.State == FlowAttemptState.Creating || a.State == FlowAttemptState.Uncertain || a.State == FlowAttemptState.Created), cancellationToken))
