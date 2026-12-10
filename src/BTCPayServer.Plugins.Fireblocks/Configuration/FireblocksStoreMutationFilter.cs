@@ -35,6 +35,9 @@ public sealed class FireblocksStoreMutationFilter(IFireblocksStoreGuard guard, S
         {
             var fresh = await stores.FindStore(store.Id);
             if (fresh is null) { context.Result = new NotFoundResult(); return; }
+            // FindStore(id) reloads scalars but not authorization-path navigation
+            // metadata, which the host includes in StoreEvent.Updated notifications.
+            fresh.UserStores = store.UserStores;
             http.SetStoreData(fresh);
             if (isFireblocksPaymentMethod && HttpMethods.IsDelete(http.Request.Method))
             {

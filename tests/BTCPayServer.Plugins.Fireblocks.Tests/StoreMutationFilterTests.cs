@@ -88,6 +88,60 @@ public sealed class StoreMutationFilterTests(ResetDatabase database) : IClassFix
     }
 
     [Fact]
+    public async Task RefreshPreservesAuthorizedUserMetadataOnRealHostUpdateEvent()
+    {
+        var store = await Seed();
+        store.UserStores = [new UserStore { ApplicationUserId = "owner", StoreRoleId = "Owner", StoreDataId = store.Id }];
+        using var events = new EventAggregator(new BTCPayServer.Logging.Logs());
+        BTCPayServer.Events.StoreEvent.Updated? updated = null;
+        using var subscription = events.Subscribe<BTCPayServer.Events.StoreEvent.Updated>(value => { updated = value; });
+        var stores = new StoreRepository(database.Stores, new JsonSerializerSettings(), events, null!);
+        var context = Context(new object(), "PUT", "BTC-CHAIN", store);
+        await new FireblocksStoreMutationFilter(Guard(), stores).OnActionExecutionAsync(context, async () =>
+        {
+            await stores.UpdateStore(context.HttpContext.GetStoreData());
+            return new ActionExecutedContext(context, [], context.Controller);
+        });
+        Assert.NotNull(updated);
+        var user = Assert.Single(updated.StoreUsers!);
+        Assert.Equal("owner", user.UserId);
+        Assert.Equal("Owner", user.RoleId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedLeaseBorrowingAllowsExclusiveOwnerAndRejectsSharedUpgrade(bool outerExclusive)
+    {
+        var store = await Seed();
+        object controller = outerExclusive
+            ? new BTCPayServer.Plugins.Fireblocks.Controllers.UIFireblocksController(null!, new FireblocksPaymentMethodHandler(null!), new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build())
+            : new object();
+        var context = Context(controller, "POST", "", store);
+        var accessor = new HttpContextAccessor { HttpContext = context.HttpContext };
+        try
+        {
+            await Filter().OnActionExecutionAsync(context, async () =>
+            {
+                // The request owns its outer lease; compatible nested borrowing must not self-deadlock.
+                await using var shared = await Guard().LockAsync(store.Id);
+                if (outerExclusive)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await using var exclusive = await Guard().LockAsync(store.Id, timeout.Token, exclusive: true);
+                }
+                else
+                    await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    {
+                        await using var invalidUpgrade = await Guard().LockAsync(store.Id, exclusive: true);
+                    });
+                return new ActionExecutedContext(context, [], context.Controller);
+            });
+        }
+        finally { accessor.HttpContext = null; }
+    }
+
+    [Fact]
     public async Task ReadOnlyHostRequestsAreNotLockedOrReloaded()
     {
         var store = new StoreData { Id = "unrelated" };
