@@ -24,7 +24,7 @@
           pkgs = import nixpkgs { inherit system; };
           plugin = pkgs.buildDotnetModule rec {
             pname = pluginName;
-            version = "0.1.1";
+            version = "0.1.2";
             src = self;
 
             projectFile = "src/${pname}/${pname}.csproj";
