@@ -10,6 +10,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Payments;
 
 public sealed class FireblocksPaymentPromptDetails
 {
+    public bool UseBaseSepoliaTestnet { get; init; }
     public required string AttemptId { get; init; }
     public required string FlowId { get; init; }
     public required string PaymentUrl { get; init; }
@@ -103,6 +104,7 @@ public sealed class FireblocksPaymentMethodHandler(
             context.Prompt.Destination = attempt.PaymentUrl;
             context.Prompt.Details = JObject.FromObject(new FireblocksPaymentPromptDetails
             {
+                UseBaseSepoliaTestnet = config.UseBaseSepoliaTestnet,
                 AttemptId = attempt.Id,
                 FlowId = attempt.FlowId,
                 PaymentUrl = attempt.PaymentUrl,
@@ -140,6 +142,8 @@ public sealed class FireblocksPaymentMethodHandler(
         var config = ParsePaymentMethodConfig(validationContext.Config);
         var previous = validationContext.PreviousConfig is null ? null : ParsePaymentMethodConfig(validationContext.PreviousConfig);
         config.PreserveCredential(previous);
+        if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
+            validationContext.ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), networkError);
         foreach (var error in config.Validate(_allowLocalEndpoints))
             validationContext.ModelState.AddModelError(error.Field, error.Message);
 

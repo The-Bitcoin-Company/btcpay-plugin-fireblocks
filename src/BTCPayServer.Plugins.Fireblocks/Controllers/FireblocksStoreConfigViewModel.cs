@@ -6,6 +6,9 @@ namespace BTCPayServer.Plugins.Fireblocks.Controllers;
 public sealed class FireblocksStoreConfigViewModel
 {
     public bool Enabled { get; set; } = true;
+    public bool IsConfigured { get; set; }
+    public bool SavedTestnet { get; set; }
+    public bool UseBaseSepoliaTestnet { get; set; }
 
     [Display(Name = "Dynamic environment ID")]
     public string EnvironmentId { get; set; } = string.Empty;
@@ -30,7 +33,7 @@ public sealed class FireblocksStoreConfigViewModel
     [Display(Name = "Hosted payment base URL")]
     public string HostedPaymentBaseUrl { get; set; } = FireblocksStoreConfig.DefaultHostedPaymentBaseUrl;
 
-    [Display(Name = "Solana USDC destination address")]
+    [Display(Name = "USDC receiving address")]
     public string SolanaDestinationAddress { get; set; } = string.Empty;
 
     [Display(Name = "Maximum payment lifetime (minutes)")]

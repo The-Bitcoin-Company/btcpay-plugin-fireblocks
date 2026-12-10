@@ -24,7 +24,7 @@
           pkgs = import nixpkgs { inherit system; };
           plugin = pkgs.buildDotnetModule rec {
             pname = pluginName;
-            version = "0.1.2";
+            version = "0.1.3";
             src = self;
 
             projectFile = "src/${pname}/${pname}.csproj";
@@ -98,6 +98,7 @@
               pkgs.dotnetCorePackages.sdk_10_0
               pkgs.git
               pkgs.python3
+              pkgs.postgresql
             ];
 
             DOTNET_CLI_TELEMETRY_OPTOUT = "1";

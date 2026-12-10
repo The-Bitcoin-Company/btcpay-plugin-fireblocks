@@ -25,7 +25,8 @@ public interface IFlowPaymentService
 public sealed class FlowPaymentService(
     IFlowPaymentAttemptRepository repository,
     IFlowApiClient client,
-    TimeProvider timeProvider) : IFlowPaymentService
+    TimeProvider timeProvider,
+    IFireblocksStoreGuard? storeGuard = null) : IFlowPaymentService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _invoiceLocks = new(StringComparer.Ordinal);
@@ -38,12 +39,22 @@ public sealed class FlowPaymentService(
         FireblocksStoreConfig config,
         CancellationToken cancellationToken = default)
     {
+        await using var storeLease = storeGuard is null ? null : await storeGuard.LockAsync(storeId, cancellationToken);
+        if (storeGuard is not null)
+            await storeGuard.AssertCurrentAsync(storeId, config, cancellationToken);
         var invoiceLock = _invoiceLocks.GetOrAdd($"{storeId}\n{invoiceId}", _ => new SemaphoreSlim(1, 1));
         await invoiceLock.WaitAsync(cancellationToken);
         try
         {
             var now = timeProvider.GetUtcNow();
             var previous = await repository.GetLatestAsync(storeId, invoiceId, cancellationToken);
+            if (previous is not null)
+            {
+                var original = JsonSerializer.Deserialize<FlowPaymentLinkRequest>(previous.CreationRequest, JsonOptions);
+                if (original is null || !FlowPaymentRequestFactory.TryGetProfile(original, out var profile) ||
+                    profile.UseBaseSepoliaTestnet != config.UseBaseSepoliaTestnet)
+                    throw new FlowPaymentCreationException("This invoice belongs to a different Fireblocks network. Create a new invoice.", false);
+            }
             if (previous is { State: FlowAttemptState.Created })
                 return previous;
             if (previous is { State: FlowAttemptState.Creating or FlowAttemptState.Uncertain })

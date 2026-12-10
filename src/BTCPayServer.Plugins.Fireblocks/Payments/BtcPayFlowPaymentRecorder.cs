@@ -41,7 +41,7 @@ public sealed class BtcPayFlowPaymentRecorder(
             !string.Equals(invoice.Currency, "USD", StringComparison.OrdinalIgnoreCase))
             return FlowPaymentRecordResult.Conflict;
         var prompt = invoice.GetPaymentPrompt(handler.PaymentMethodId);
-        if (prompt is null)
+        if (prompt is null || handler.ParsePaymentPromptDetails(prompt.Details).UseBaseSepoliaTestnet != Profile(attempt).UseBaseSepoliaTestnet)
             return FlowPaymentRecordResult.Conflict;
 
         // USDC is accounted at the integration's fixed 1:1 USD policy, not via an
@@ -90,8 +90,17 @@ public sealed class BtcPayFlowPaymentRecorder(
         var details = payment.GetDetails<FireblocksPaymentDetails>(handler);
         return details.AttemptId == attempt.Id && details.FlowId == attempt.FlowId &&
             details.TransactionId == evidence.TransactionId && details.AmountAtomic == evidence.AmountAtomic &&
-            details.Asset == FireblocksStoreConfig.UsdcSymbol && details.Network == FireblocksStoreConfig.SolanaChainName &&
-            details.TokenAddress == FireblocksStoreConfig.UsdcMint && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
+            details.Asset == FireblocksStoreConfig.UsdcSymbol && details.Network == Profile(attempt).ChainName &&
+            details.ChainId == Profile(attempt).ChainId &&
+            details.TokenAddress == Profile(attempt).TokenAddress && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
+    }
+
+    private static FireblocksStoreConfig Profile(FlowPaymentAttempt attempt)
+    {
+        var request = System.Text.Json.JsonSerializer.Deserialize<FlowPaymentLinkRequest>(attempt.CreationRequest)!;
+        if (!FlowPaymentRequestFactory.TryGetProfile(request, out var profile))
+            throw new InvalidOperationException("Invalid immutable Flow profile.");
+        return profile;
     }
 
     private async Task<bool> EnsureUsdcRateAsync(string invoiceId)
@@ -134,9 +143,9 @@ public sealed class BtcPayFlowPaymentRecorder(
             FlowId = attempt.FlowId!,
             TransactionId = evidence.TransactionId,
             Asset = FireblocksStoreConfig.UsdcSymbol,
-            Network = FireblocksStoreConfig.SolanaChainName,
-            ChainId = FireblocksStoreConfig.SolanaChainId,
-            TokenAddress = FireblocksStoreConfig.UsdcMint,
+            Network = Profile(attempt).ChainName,
+            ChainId = Profile(attempt).ChainId,
+            TokenAddress = Profile(attempt).TokenAddress,
             TokenDecimals = FireblocksStoreConfig.UsdcDecimals,
             Amount = evidence.Amount,
             AmountAtomic = evidence.AmountAtomic,

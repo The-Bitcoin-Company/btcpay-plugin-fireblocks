@@ -8,7 +8,7 @@ and Solana finality guarantees remain unverified; this is not real-value accepta
 
 ## Address-only Flow setup and upgrades
 
-Flow needs an ordinary Solana mainnet settlement address, a Dynamic environment/token and webhook secret — not Core API credentials or vault provisioning. Follow the [configuration reference](#fireblocks-flow-configuration). Existing settlement addresses are preserved, including addresses previously copied from vaults. Core setup, vault activation and all vault sweeps have been removed, not replaced.
+Flow needs an ordinary receiving address, a Dynamic environment/token and webhook secret — not Core API credentials or vault provisioning. Solana mainnet USDC is the unchanged default; the opt-in [Base Sepolia staging mode](docs/base-sepolia.md) uses test funds only. Follow the [configuration reference](#fireblocks-flow-configuration). Existing settlement addresses are preserved, including addresses previously copied from vaults. Core setup, vault activation and all vault sweeps have been removed, not replaced.
 
 Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
@@ -110,7 +110,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.403** and **BTCPay v2.4.7** source pin as CI.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.2` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.3` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -185,7 +185,7 @@ back up any existing settings first. The file is ignored by the host checkout. F
 source checkout, set `DEBUG_PLUGINS` to the same absolute DLL path in that checkout's development settings.
 Rebuild after changes and restart BTCPay (or use a breakpoint in `Plugin.Execute` in your debugger).
 
-Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.1` in the startup logs and the entry
+Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.3` in the startup logs and the entry
 in **Server Settings → Plugins**. Configure the store through **Plugins → Fireblocks Flow**.
 Delete the generated `appsettings.dev.json` (or remove its `DEBUG_PLUGINS` entry) to unregister.
 Stop development dependencies with `docker compose down` from `BTCPayServer.Tests` when finished.
@@ -232,7 +232,7 @@ Download `fireblocks-plugin` from a workflow run's **Artifacts** section (includ
 GitHub wraps the package files in an outer ZIP. Test results are uploaded separately.
 For a release, update the project `<Version>`, `version` in `flake.nix`, and the version assertion
 in `PluginTests.cs` (the plugin reads its version from assembly metadata), merge the reviewed change, then push a
-matching tag (`v0.1.1` for this release). Mismatched tags fail before building.
+matching tag (`v0.1.3` only after operator release approval). Mismatched tags fail before building.
 Both package checks require the version and the published views and SVG to be present as expected.
 After both the archive and Nix gates pass, the tag workflow creates a GitHub release and attaches the `.btcpay`,
 `.btcpay.json`, and checksums. Rerunning a tag build replaces that release's assets.
@@ -241,11 +241,15 @@ Verify downloads with `sha256sum --check SHA256SUMS`. Install the `.btcpay` file
 BTCPay instance's **Server Settings → Plugins → Upload Plugin** and restart when prompted.
 The metadata and checksums are companion files, not separate plugins. Release packages contain the same payment-link, authenticated webhook, reconciliation, and BTCPay settlement integration.
 
-### 0.1.1 release acceptance
+### 0.1.3 staging build and release acceptance
+
+Deliver the PR's non-release installable artifact before requiring staging credentials or hosted payment evidence. **Do not tag or publish until the operator confirms the [hosted Base Sepolia same-token payment evidence](docs/base-sepolia.md#install-and-operator-owned-release-gate).**
+
+Verify the top-level Fireblocks fire icon and label align with the neighboring Lightning Address entry (not indented as a child), with existing permissions/link behavior intact.
 
 Use a disposable BTCPay 2.4.7 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
 
-- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.1 and `sha256sum --check SHA256SUMS` passes.
+- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.3 and `sha256sum --check SHA256SUMS` passes.
 - Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
 - Enable fake Flow checkout using the [existing configuration](#fireblocks-flow-configuration). Create a positive USD invoice and select its Fireblocks payment method. Check that the hosted fake link opens and the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
 - Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
@@ -256,6 +260,7 @@ Use a disposable BTCPay 2.4.7 regtest instance and the [local fake provider](#lo
 Configure a store under **Plugins → Fireblocks Flow**, or through the BTCPay payment-method Greenfield
 endpoint for `FIREBLOCKS-FLOW`:
 
+- **Use Base Sepolia testnet** (`useBaseSepoliaTestnet`), default **false**, including settings created before 0.1.3. False fixes settlement to Solana mainnet USDC. True fixes EVM / Base Sepolia `84532`, Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, six decimals and `disableSwaps: true`. No freeform chains or contracts. Select at initial setup; ordinary UI/API updates cannot change a configured store's network. Use **Reset Fireblocks setup and change network** with the explicit recovery/signing-loss confirmation. Reset is denied for outstanding Flow attempts or unresolved legacy transfers, disables checkout, destroys local Fireblocks configuration/secrets and starts blank without a switch-back cache. History and unrelated store settings remain. API deletion of this payment method is denied: disable it instead. The internal `setupId` generation is server-owned, not an operator control. See [staging install/test instructions and the pending human release gate](docs/base-sepolia.md).
 - **Dynamic environment ID** and **Flow API endpoint** (production default:
   `https://app.dynamic.xyz/api/v0`).
 - **Server API token** with `flow.write` permission (covers both payment-link creation and server Flow reads). It is used only by the server-side client for creation and reconciliation. Blank UI
@@ -269,9 +274,7 @@ endpoint for `FIREBLOCKS-FLOW`:
   exchange/deposit-address sources cleared **without screening their funder**; review merchant compliance requirements.
 - **Hosted payment base URL** (production default: `https://pay.dynamicauth.com`). Register its origin
   as an allowed CORS origin in Dynamic, as required by the payment-link API.
-- **Solana USDC destination address**, a valid base58 address. The request has exactly one settlement
-  (Solana mainnet chain `SOL`/`101`, USDC mint
-  `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, six decimals) and one matching destination.
+- **USDC receiving address** (stored as `solanaDestinationAddress` for backward compatibility): a valid base58 address for live mode or nonzero `0x` plus 40 hex digits for test mode. The request has exactly one fixed-profile settlement and one matching destination. Live mode remains Solana mainnet `SOL`/`101`, mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, six decimals. No server wallet is needed.
   Changing this setting affects new attempts only; it does not change existing links or settlement evidence.
   Legacy vault metadata is retained but no longer consulted, including its non-production marker; verify mainnet ownership yourself. No automatic address replacement occurs. See the [upgrade guide](docs/flow-upgrade.md).
 - **Maximum payment lifetime in minutes**. During initial or lazy prompt creation the plugin sets the

@@ -190,6 +190,7 @@ public sealed class FlowReconciliationService(
         FireblocksStoreConfig config)
     {
         if (!TryReadCreationRequest(attempt, out var request) ||
+            !FlowPaymentRequestFactory.TryGetProfile(request, out var profile) ||
             !SettlementConfigEquals(request.SettlementConfig, snapshot.SettlementConfig) ||
             !DestinationConfigEquals(request.DestinationConfig, snapshot.DestinationConfig))
             return (null, "Flow settlement or destination configuration differs from the immutable creation request.");
@@ -203,25 +204,22 @@ public sealed class FlowReconciliationService(
             return (null, "Flow risk is missing, held, under review, or not accepted by store policy.");
 
         var settlement = snapshot.Settlement!;
-        var expectedSettlement = request.SettlementConfig.Settlements[0];
         var expectedDestination = request.DestinationConfig.Destinations[0];
         if (!string.Equals(settlement.Destination, expectedDestination.Identifier, StringComparison.Ordinal) ||
-            !string.Equals(settlement.ChainName, FireblocksStoreConfig.SolanaChainName, StringComparison.Ordinal) ||
-            !string.Equals(settlement.ChainId, FireblocksStoreConfig.SolanaChainId, StringComparison.Ordinal) ||
+            !string.Equals(settlement.ChainName, profile.ChainName, StringComparison.Ordinal) ||
+            !string.Equals(settlement.ChainId, profile.ChainId, StringComparison.Ordinal) ||
             !string.Equals(settlement.Symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal) ||
-            !string.Equals(settlement.TokenAddress, FireblocksStoreConfig.UsdcMint, StringComparison.Ordinal) ||
-            settlement.TokenDecimals != FireblocksStoreConfig.UsdcDecimals ||
-            expectedSettlement.TokenAddress != FireblocksStoreConfig.UsdcMint ||
-            expectedSettlement.ChainName != FireblocksStoreConfig.SolanaChainName ||
-            expectedSettlement.ChainId != FireblocksStoreConfig.SolanaChainId ||
-            expectedSettlement.Symbol != FireblocksStoreConfig.UsdcSymbol ||
-            expectedSettlement.TokenDecimals != FireblocksStoreConfig.UsdcDecimals)
-            return (null, "Settlement asset, network, mint, precision, or destination does not match USDC/Solana policy.");
+            !string.Equals(settlement.TokenAddress, profile.TokenAddress, StringComparison.Ordinal) ||
+            settlement.TokenDecimals != FireblocksStoreConfig.UsdcDecimals)
+            return (null, "Settlement asset, network, token, precision, or destination does not match the original profile.");
         if (settlement.TransactionId is not { Length: > 0 and <= 128 } transactionId ||
             transactionId.Any(char.IsControl))
             return (null, "Completed settlement has no usable transaction evidence.");
         if (!TryParseAmount(settlement.Amount, settlement.AmountAtomic, out var tokenAmount, out var amountAtomic))
             return (null, "Completed settlement amount is missing, inconsistent, non-positive, or has more than six decimals.");
+
+        if (profile.UseBaseSepoliaTestnet && tokenAmount != attempt.RequestedUsd)
+            return (null, "Test settlement amount does not match the same-token invoice amount.");
 
         return (new FlowSettlementEvidence(
             transactionId,

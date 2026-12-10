@@ -18,6 +18,15 @@ public sealed class FireblocksStoreConfig
     public const string UsdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     public const int UsdcDecimals = 6;
 
+    public const string BaseSepoliaChainId = "84532";
+    public const string BaseSepoliaUsdc = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+    public bool UseBaseSepoliaTestnet { get; set; }
+    // Reset generation: set by the server, never restored from an API request.
+    public string SetupId { get; set; } = string.Empty;
+    [JsonIgnore] public string ChainName => UseBaseSepoliaTestnet ? "EVM" : SolanaChainName;
+    [JsonIgnore] public string ChainId => UseBaseSepoliaTestnet ? BaseSepoliaChainId : SolanaChainId;
+    [JsonIgnore] public string TokenAddress => UseBaseSepoliaTestnet ? BaseSepoliaUsdc : UsdcMint;
+
     public string EnvironmentId { get; set; } = string.Empty;
     public string ApiEndpoint { get; set; } = DefaultApiEndpoint;
 
@@ -54,6 +63,7 @@ public sealed class FireblocksStoreConfig
 
     public void PreserveCredential(FireblocksStoreConfig? previous)
     {
+        SetupId = previous?.SetupId ?? string.Empty;
         if (string.IsNullOrWhiteSpace(ApiCredential) && previous is not null)
             ApiCredential = previous.ApiCredential;
         if (string.IsNullOrWhiteSpace(WebhookSecret) && previous is not null)
@@ -88,8 +98,10 @@ public sealed class FireblocksStoreConfig
             errors.Add(new(nameof(AcceptedRiskStates), "Enter comma-separated provider risk states using letters, digits, '_' or '-'."));
         ValidateEndpoint(ApiEndpoint, nameof(ApiEndpoint), "API endpoint", allowLocalEndpoints, errors);
         ValidateEndpoint(HostedPaymentBaseUrl, nameof(HostedPaymentBaseUrl), "Hosted payment base URL", allowLocalEndpoints, errors);
-        if (!IsValidSolanaAddress(SolanaDestinationAddress))
-            errors.Add(new(nameof(SolanaDestinationAddress), "Enter a valid base58 Solana address (32 bytes)."));
+        if (UseBaseSepoliaTestnet ? !IsValidEvmAddress(SolanaDestinationAddress) : !IsValidSolanaAddress(SolanaDestinationAddress))
+            errors.Add(new(nameof(SolanaDestinationAddress), UseBaseSepoliaTestnet
+                ? "Enter a nonzero EVM receiving address (0x followed by 40 hexadecimal digits)."
+                : "Enter a valid base58 Solana address (32 bytes)."));
         if (PaymentExpiryMinutes is < 1 or > 525_600)
             errors.Add(new(nameof(PaymentExpiryMinutes), "Payment expiry must be between 1 minute and 365 days."));
         return errors;
@@ -117,6 +129,15 @@ public sealed class FireblocksStoreConfig
             (!allowLocalEndpoints || (!uri.IsLoopback && !string.Equals(uri.Host, "flow-fake", StringComparison.OrdinalIgnoreCase))))
             errors.Add(new(field, $"{displayName} must use HTTPS unless the explicitly enabled local fake is in use."));
     }
+
+    public static bool IsValidEvmAddress(string value) =>
+        value.Length == 42 && value.StartsWith("0x", StringComparison.Ordinal) &&
+        value[2..].All(char.IsAsciiHexDigit) && value[2..].Any(c => c != '0');
+
+    public static string? NetworkChangeError(FireblocksStoreConfig config, FireblocksStoreConfig? previous) =>
+        previous is not null && previous.UseBaseSepoliaTestnet != config.UseBaseSepoliaTestnet
+            ? "Use Reset Fireblocks setup and change network; ordinary saves cannot change network."
+            : null;
 
     public static bool IsValidSolanaAddress(string value)
     {

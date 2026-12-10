@@ -46,18 +46,72 @@ public class FlowReconciliationServiceTests
         Assert.Equal(3, client.FlowRequests.Count);
     }
 
-    [Fact]
-    public async Task DocumentedServerReadReachesAccountingWithExactAtomicAmount()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, "chain")]
+    [InlineData(true, "mint")]
+    [InlineData(true, "destination")]
+    [InlineData(true, "config")]
+    [InlineData(true, "memo")]
+    [InlineData(true, "amount")]
+    public async Task BothProfilesPollWithOriginalBindings(bool testnet, string? wrong)
     {
         var factory = TestDbContextFactory.Create();
-        var attempt = await SeedAttempt(factory);
+        using var connection = factory.OwnedConnection;
+        var attempt = await SeedAttempt(factory, testnet: testnet);
+        var recorder = new FakePaymentRecorder();
+        var snapshot = Snapshot(attempt, wrongField: wrong, amount: wrong == "amount" ? "24.000000" : "25.000000",
+            atomic: wrong == "amount" ? "24000000" : "25000000");
+        var service = Service(factory, Client(snapshot), recorder);
+        await service.ReconcileOutstandingAsync();
+        if (wrong is null) Assert.Single(recorder.Payments);
+        else Assert.Empty(recorder.Payments);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignedWebhookAndMissedEventRecoveryUseOriginalProfile(bool testnet)
+    {
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempt = await SeedAttempt(factory, testnet: testnet);
+        var config = TestData.Config();
+        config.UseBaseSepoliaTestnet = testnet;
+        var recorder = new FakePaymentRecorder();
+        var reconciliation = Service(factory, Client(Snapshot(attempt)), recorder);
+        var webhook = new FlowWebhookService(new FakeConfigurations(config), new FlowPaymentAttemptRepository(factory),
+            reconciliation, new FakeTimeProvider(Now), NullLogger<FlowWebhookService>.Instance);
+        var body = System.Text.Encoding.UTF8.GetBytes("{\"eventId\":\"event-1\",\"eventName\":\"flow.settlement.updated\",\"environmentId\":\"env_test\",\"data\":{\"flowId\":\"flow-1\"}}");
+        var signature = "sha256=" + Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(config.WebhookSecret), body));
+        await webhook.ProcessAsync("store", body, signature);
+        Assert.Single(recorder.Payments);
+        await reconciliation.ReconcileOutstandingAsync();
+        Assert.Single(recorder.Payments);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DocumentedServerReadReachesAccountingWithExactAtomicAmount(bool testnet)
+    {
+        var factory = TestDbContextFactory.Create();
+        var attempt = await SeedAttempt(factory, testnet: testnet);
         var json = System.Text.Json.Nodes.JsonNode.Parse(System.IO.File.ReadAllText(
             System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "Dynamic", "flow-read.json")))!;
         json["id"] = attempt.FlowId;
         json["memo"]!["invoiceId"] = attempt.InvoiceId;
         json["memo"]!["paymentAttemptId"] = attempt.Id;
-        json["destinationConfig"]!["destinations"]![0]!["identifier"] = TestData.Config().SolanaDestinationAddress;
-        json["settlement"]!["toAddress"] = TestData.Config().SolanaDestinationAddress;
+        var request = System.Text.Json.JsonSerializer.Deserialize<FlowPaymentLinkRequest>(attempt.CreationRequest)!;
+        var profile = request.SettlementConfig.Settlements[0];
+        json["settlementConfig"] = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(request.SettlementConfig));
+        json["destinationConfig"] = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(request.DestinationConfig));
+        json["settlement"]!["toAddress"] = request.DestinationConfig.Destinations[0].Identifier;
+        json["toChainName"] = profile.ChainName;
+        json["settlement"]!["toChainId"] = profile.ChainId;
+        json["settlement"]!["toToken"] = profile.TokenAddress;
         var wire = System.Text.Json.JsonSerializer.Deserialize<DynamicFlowResponse>(json.ToJsonString(),
             new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         var recorder = new FakePaymentRecorder();
@@ -391,16 +445,18 @@ public class FlowReconciliationServiceTests
     private static async Task<FlowPaymentAttempt> SeedAttempt(
         TestDbContextFactory factory,
         string id = "attempt-1",
-        string flowId = "flow-1")
+        string flowId = "flow-1", bool testnet = false)
     {
-        var attempt = Attempt(id, flowId);
+        var attempt = Attempt(id, flowId, testnet);
         await new FlowPaymentAttemptRepository(factory).AddAsync(attempt);
         return attempt;
     }
 
-    private static FlowPaymentAttempt Attempt(string id, string flowId)
+    private static FlowPaymentAttempt Attempt(string id, string flowId, bool testnet = false)
     {
         var config = TestData.Config();
+        config.UseBaseSepoliaTestnet = testnet;
+        if (testnet) config.SolanaDestinationAddress = "0x1111111111111111111111111111111111111111";
         return new FlowPaymentAttempt
         {
             Id = id,
@@ -432,8 +488,9 @@ public class FlowReconciliationServiceTests
         DateTimeOffset? completedAt = null,
         string? executionStatus = "source_confirmed")
     {
-        var config = TestData.Config();
-        var request = FlowPaymentRequestFactory.Create(config, attempt.InvoiceId, attempt.Id, 25m, 900);
+        var request = System.Text.Json.JsonSerializer.Deserialize<FlowPaymentLinkRequest>(attempt.CreationRequest)!;
+        Assert.True(FlowPaymentRequestFactory.TryGetProfile(request, out var config));
+        config.SolanaDestinationAddress = request.DestinationConfig.Destinations[0].Identifier;
         var snapshot = new FlowSnapshot
         {
             Id = wrongField == "flow" ? "flow-other" : attempt.FlowId,
@@ -467,10 +524,10 @@ public class FlowReconciliationServiceTests
                 AmountAtomic = atomic,
                 TransactionId = transactionId,
                 Destination = wrongField == "destination" ? "wrong-destination" : config.SolanaDestinationAddress,
-                ChainName = wrongField == "chain" ? "ETH" : "SOL",
-                ChainId = wrongField == "chain" ? "1" : "101",
+                ChainName = wrongField == "chain" ? "ETH" : config.ChainName,
+                ChainId = wrongField == "chain" ? "1" : config.ChainId,
                 Symbol = "USDC",
-                TokenAddress = wrongField == "mint" ? "wrong-mint" : FireblocksStoreConfig.UsdcMint,
+                TokenAddress = wrongField == "mint" ? "wrong-mint" : config.TokenAddress,
                 TokenDecimals = 6,
                 CompletedAt = completedAt
             },

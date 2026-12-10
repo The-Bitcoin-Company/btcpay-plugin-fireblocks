@@ -16,7 +16,8 @@ namespace BTCPayServer.Plugins.Fireblocks.Controllers;
 public sealed class UIFireblocksController(
     IStoreConfigurationWriter storeWriter,
     FireblocksPaymentMethodHandler handler,
-    IConfiguration configuration) : Controller
+    IConfiguration configuration,
+    IFireblocksStoreGuard? storeGuard = null) : Controller
 {
     // External plugin Razor views compile under /Views, not the host's area path.
     private const string ConfigureView = "/Views/UIFireblocks/Configure.cshtml";
@@ -38,6 +39,7 @@ public sealed class UIFireblocksController(
         var previous = stored is null ? null : handler.ParsePaymentMethodConfig(stored);
         var config = new FireblocksStoreConfig
         {
+            UseBaseSepoliaTestnet = model.UseBaseSepoliaTestnet,
             EnvironmentId = model.EnvironmentId,
             ApiEndpoint = model.ApiEndpoint,
             ApiCredential = model.ApiCredential ?? string.Empty,
@@ -48,12 +50,16 @@ public sealed class UIFireblocksController(
             PaymentExpiryMinutes = model.PaymentExpiryMinutes
         };
         config.PreserveCredential(previous);
+        if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
+            ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), networkError);
         foreach (var error in config.Validate(FlowEndpointSecurity.AllowLocalEndpoints(configuration)))
             ModelState.AddModelError(error.Field, error.Message);
         if (!ModelState.IsValid)
         {
             ModelState.SetModelValue(nameof(model.ApiCredential), null, null);
             ModelState.SetModelValue(nameof(model.WebhookSecret), null, null);
+            model.IsConfigured = stored is not null;
+            model.SavedTestnet = previous?.UseBaseSepoliaTestnet ?? false;
             model.ApiCredential = string.Empty;
             model.HasApiCredential = !string.IsNullOrEmpty(config.ApiCredential);
             model.WebhookSecret = string.Empty;
@@ -70,8 +76,28 @@ public sealed class UIFireblocksController(
         return RedirectToAction(nameof(Configure), new { storeId = CurrentStore.Id });
     }
 
+    [HttpPost("reset-network")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ResetNetwork(bool useBaseSepoliaTestnet, bool confirmed)
+    {
+        if (storeGuard is null) throw new InvalidOperationException("Store reset guard is unavailable.");
+        try
+        {
+            await storeGuard.ResetAsync(CurrentStore.Id, useBaseSepoliaTestnet, confirmed, HttpContext.RequestAborted);
+            TempData[WellKnownTempData.SuccessMessage] = "Fireblocks setup reset. Checkout is disabled; configure the new network from blank settings.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            TempData[WellKnownTempData.ErrorMessage] = exception.Message;
+        }
+        return RedirectToAction(nameof(Configure), new { storeId = CurrentStore.Id });
+    }
+
     private static FireblocksStoreConfigViewModel ToViewModel(FireblocksStoreConfig config, StoreData store) => new()
     {
+        IsConfigured = store.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod) is not null,
+        UseBaseSepoliaTestnet = config.UseBaseSepoliaTestnet,
+        SavedTestnet = config.UseBaseSepoliaTestnet,
         Enabled = store.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, onlyEnabled: true) is not null,
         EnvironmentId = config.EnvironmentId,
         ApiEndpoint = config.ApiEndpoint,

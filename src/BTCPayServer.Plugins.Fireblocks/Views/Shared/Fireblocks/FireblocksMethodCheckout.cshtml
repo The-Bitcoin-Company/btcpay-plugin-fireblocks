@@ -3,8 +3,12 @@
 
 <template id="@FireblocksCheckoutModelExtension.CheckoutBodyComponentName">
     <div class="payment-box">
-        <p class="text-muted">
-            Pay this USD invoice through Fireblocks Flow. The merchant receives USDC on Solana.
+        <p v-if="model.fireblocksTestMode" class="alert alert-warning">
+            TEST MODE — Base Sepolia (84532). Pay with Base Sepolia test USDC only; keep Base Sepolia ETH for gas.
+            Same-token payment, no swaps. Do not send mainnet funds.
+        </p>
+        <p v-else class="text-muted">
+            Pay this USD invoice through Fireblocks Flow. The merchant receives USDC on Solana mainnet.
         </p>
         <a v-if="flowPaymentUrl" class="btn btn-primary rounded-pill w-100 mt-3" id="PayWithFireblocksFlow"
            :href="flowPaymentUrl" target="_blank" rel="noopener noreferrer">
