@@ -246,10 +246,10 @@ The metadata and checksums are companion files, not separate plugins. Release pa
 Use a disposable BTCPay 2.4.7 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
 
 - Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.1 and `sha256sum --check SHA256SUMS` passes.
-- Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the **Flow** badge, rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
+- Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
 - Enable fake Flow checkout using the [existing configuration](#fireblocks-flow-configuration). Create a positive USD invoice and select its Fireblocks payment method. Check that the hosted fake link opens and the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
 - Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
-- Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. Repeat with and without a saved collection-vault binding: the manual edit must not change the binding, and the vault address only replaces the checkout destination on explicit **Use address**.
+- Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. For an upgrade, retain a restricted export of any legacy collection-vault/sweep settings, including unresolved transaction references: those settings must remain unchanged, no Core/vault/sweep actions should be present, and no vault operation should run. Leave an invoice in flight across the upgrade and verify Flow reconciliation still settles it through the fake provider. Follow the [upgrade guide](docs/flow-upgrade.md); never start an old spending worker to perform this check.
 
 ## Fireblocks Flow configuration
 
@@ -272,7 +272,8 @@ endpoint for `FIREBLOCKS-FLOW`:
 - **Solana USDC destination address**, a valid base58 address. The request has exactly one settlement
   (Solana mainnet chain `SOL`/`101`, USDC mint
   `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, six decimals) and one matching destination.
-  Changing this setting affects new attempts only; it does not change the collection vault binding, existing links, or settlement evidence.
+  Changing this setting affects new attempts only; it does not change existing links or settlement evidence.
+  Legacy vault metadata is retained but no longer consulted, including its non-production marker; verify mainnet ownership yourself. No automatic address replacement occurs. See the [upgrade guide](docs/flow-upgrade.md).
 - **Maximum payment lifetime in minutes**. During initial or lazy prompt creation the plugin sets the
   BTCPay invoice expiration to the earlier of its existing expiration and this policy deadline, using
   BTCPay's invoice-expiry API for an already-persisted invoice. This keeps checkout and the Flow link on
