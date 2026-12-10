@@ -90,6 +90,7 @@ public sealed class UIFireblocksController(
         {
             // Render on this store's page instead of leaving an unread TempData
             // error that could appear on an unrelated store settings page later.
+            ModelState.Remove(nameof(FireblocksStoreConfigViewModel.UseBaseSepoliaTestnet));
             ModelState.AddModelError(string.Empty, exception.Message);
             var stored = CurrentStore.GetPaymentMethodConfig(handler.PaymentMethodId);
             var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);

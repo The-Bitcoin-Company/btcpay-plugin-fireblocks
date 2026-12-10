@@ -99,10 +99,14 @@ public sealed class ResetNetworkControllerTests(ResetDatabase database) : IClass
         await Attempt(store, FlowAttemptState.Created);
         var original = store.GetPaymentMethodConfig(handler.PaymentMethodId)!.DeepClone();
         var controller = Controller(store);
+        // MVC model binding records this value using the reset form's lowercase
+        // field name. Checkbox tag helpers otherwise prefer it to the saved model.
+        controller.ModelState.SetModelValue("useBaseSepoliaTestnet", (!initial).ToString(), (!initial).ToString());
         var view = Assert.IsType<ViewResult>(await controller.ResetNetwork(!initial, confirmed));
         Assert.Equal("/Views/UIFireblocks/Configure.cshtml", view.ViewName);
         var model = Assert.IsType<FireblocksStoreConfigViewModel>(view.Model);
         Assert.Equal(initial, model.UseBaseSepoliaTestnet);
+        Assert.False(controller.ModelState.ContainsKey(nameof(model.UseBaseSepoliaTestnet)));
         Assert.True(model.HasApiCredential);
         Assert.Empty(model.ApiCredential!);
         Assert.Empty(model.WebhookSecret!);
