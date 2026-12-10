@@ -21,6 +21,7 @@ def verify(directory: Path) -> None:
     assert entries.get(f"{name}.dll"), "Missing or empty plugin assembly at archive root"
     assert entries.get(f"{name}.deps.json"), "Missing or empty dependency manifest"
     assert "BTCPayServer.dll" not in entries, "Host must not be bundled"
+    assert "Views/UIFireblocks/Sweep.cshtml" not in entries, "Removed vault sweep UI must not be bundled"
     required_content = Path(__file__).with_name("required-plugin-content.txt")
     for filename in required_content.read_text(encoding="utf-8").splitlines():
         assert entries.get(filename), f"Missing or empty required plugin content: {filename}"

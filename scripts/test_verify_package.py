@@ -63,6 +63,7 @@ def main() -> None:
             invalid_packages = [
                 {k: v for k, v in files.items() if not k.endswith(".dll")},
                 {**files, "BTCPayServer.dll": b"host"},
+                {**files, "Views/UIFireblocks/Sweep.cshtml": b"obsolete spending UI"},
                 {**files, "../escape": b"bad"},
                 {k: v for k, v in files.items() if not k.startswith("wwwroot/")},
             ]
