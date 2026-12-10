@@ -1,7 +1,7 @@
 using BTCPayServer.Data;
 using BTCPayServer.Services.Stores;
 
-namespace BTCPayServer.Plugins.Fireblocks.Core;
+namespace BTCPayServer.Plugins.Fireblocks.Configuration;
 
 public interface IStoreConfigurationWriter
 {

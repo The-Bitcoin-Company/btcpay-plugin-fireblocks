@@ -6,9 +6,11 @@ Creates hosted Fireblocks Flow payment links for BTCPay USD invoices, reconciles
 and Solana finality guarantees remain unverified; this is not real-value acceptance. See the
 [provider evidence, open questions, and unscheduled acceptance checklist](docs/dynamic-provider-contract.md).
 
-## Core Fireblocks API
+## Address-only Flow setup and upgrades
 
-Configure and test a separate Sandbox or US Mainnet/Testnet workspace with write-only core API credentials. The connection test is read-only and moves no funds. See [Sandbox setup and credential/backup protection](docs/core-api-setup.md). This does **not** make Dynamic Flow checkout testnet-compatible.
+Flow needs an ordinary Solana mainnet settlement address, a Dynamic environment/token and webhook secret — not Core API credentials or vault provisioning. Follow the [configuration reference](#fireblocks-flow-configuration). Existing settlement addresses are preserved, including addresses previously copied from vaults. Core setup, vault activation and all vault sweeps have been removed, not replaced.
+
+Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
 ## Prerequisites
 
