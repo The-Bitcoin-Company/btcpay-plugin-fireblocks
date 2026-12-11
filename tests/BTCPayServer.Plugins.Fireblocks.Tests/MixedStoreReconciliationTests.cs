@@ -177,7 +177,7 @@ public sealed class MixedStoreReconciliationTests(ResetDatabase database) : ICla
             var id = Guid.NewGuid().ToString("N");
             var config = TestData.Config();
             config.UseBaseSepoliaTestnet = testnet;
-            config.ApiEndpoint = testnet ? "https://sepolia.fixture.test/api/v0" : "https://mainnet.fixture.test/api/v0";
+            config.ApiEndpoint = "https://provider.fixture.test/api/v0";
             config.EnvironmentId = sharedEnvironment ? "shared-provider-environment" : "environment-" + id;
             config.ApiCredential = "fixture-api-token-" + id;
             config.WebhookSecret = "fixture-webhook-secret-" + id;
