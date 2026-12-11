@@ -208,6 +208,13 @@ public sealed class FlowReconciliationService(
 
         var settlement = snapshot.Settlement!;
         var expectedDestination = request.DestinationConfig.Destinations[0];
+        // Metadata is optional in the authenticated API. Only this fixed canonical
+        // test asset may supply absent metadata; supplied contradictions still fail.
+        var canonicalTestUsdc = profile.UseBaseSepoliaTestnet &&
+            settlement.ChainName == "EVM" && settlement.ChainId == FireblocksStoreConfig.BaseSepoliaChainId &&
+            FireblocksStoreConfig.AddressEquals("EVM", settlement.TokenAddress, FireblocksStoreConfig.BaseSepoliaUsdc);
+        var symbol = settlement.Symbol ?? (canonicalTestUsdc ? FireblocksStoreConfig.UsdcSymbol : null);
+        var decimals = settlement.TokenDecimals ?? (canonicalTestUsdc ? FireblocksStoreConfig.UsdcDecimals : (int?)null);
         // Static field names/statuses only. Provider strings may contain secrets or
         // payer capabilities, so never echo expected/actual values in diagnostics.
         var mismatches = new List<string>();
@@ -221,10 +228,10 @@ public sealed class FlowReconciliationService(
             string.Equals(settlement.ChainId, profile.ChainId, StringComparison.Ordinal));
         Check("token address", !string.IsNullOrEmpty(settlement.TokenAddress),
             FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.TokenAddress, profile.TokenAddress));
-        Check("symbol", !string.IsNullOrEmpty(settlement.Symbol),
-            string.Equals(settlement.Symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal));
-        Check("decimals", settlement.TokenDecimals.HasValue,
-            settlement.TokenDecimals == FireblocksStoreConfig.UsdcDecimals);
+        Check("symbol", !string.IsNullOrEmpty(symbol),
+            string.Equals(symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal));
+        Check("decimals", decimals.HasValue,
+            decimals == FireblocksStoreConfig.UsdcDecimals);
         Check("recipient", !string.IsNullOrEmpty(settlement.Destination),
             FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.Destination, expectedDestination.Identifier));
         if (mismatches.Count != 0)
@@ -235,8 +242,13 @@ public sealed class FlowReconciliationService(
         if (!TryParseAmount(settlement.Amount, settlement.AmountAtomic, out var tokenAmount, out var amountAtomic))
             return (null, "Completed settlement amount is missing, inconsistent, non-positive, or has more than six decimals.");
 
-        if (profile.UseBaseSepoliaTestnet && tokenAmount != attempt.RequestedUsd)
-            return (null, "Test settlement amount does not match the same-token invoice amount.");
+        decimal? creditedUsd = null;
+        if (profile.UseBaseSepoliaTestnet)
+        {
+            var usdError = ValidateUsdPayment(attempt, request, snapshot, amountAtomic);
+            if (usdError is not null) return (null, usdError);
+            creditedUsd = attempt.RequestedUsd;
+        }
 
         return (new FlowSettlementEvidence(
             transactionId,
@@ -245,7 +257,46 @@ public sealed class FlowReconciliationService(
             tokenAmount,
             settlement.CompletedAt ?? attempt.LastReconciledAt ?? DateTimeOffset.UtcNow,
             settlement.Destination!,
-            settlement.CompletedAt), null);
+            settlement.CompletedAt,
+            creditedUsd), null);
+    }
+
+    private static string? ValidateUsdPayment(FlowPaymentAttempt attempt, FlowPaymentLinkRequest request,
+        FlowSnapshot snapshot, string deliveredAtomic)
+    {
+        if (request.Currency != "USD" || snapshot.Currency != "USD" ||
+            !TryUsd(request.Amount, out var requested) || requested != attempt.RequestedUsd ||
+            !TryUsd(snapshot.RequestedAmount, out var confirmed) || confirmed != requested)
+            return "Authenticated USD amount/currency does not match the immutable invoice request.";
+        var quote = snapshot.Quote;
+        if (quote is null || snapshot.QuoteVersion is not > 0 || quote.Version != snapshot.QuoteVersion)
+            return "USD payment requires a current, version-matched authoritative quote.";
+        // Quote asset labels are optional. The request has exactly one fixed
+        // settlement and delivered identity was already verified above; reject any
+        // supplied contradiction rather than assuming an absent label is another asset.
+        if ((quote.ToChainName is { } family && family != "EVM") ||
+            (quote.ToChainId is { } chain && chain != FireblocksStoreConfig.BaseSepoliaChainId) ||
+            (quote.ToToken is { } token && !FireblocksStoreConfig.AddressEquals("EVM", token, FireblocksStoreConfig.BaseSepoliaUsdc)) ||
+            (quote.ToTokenInfo?.Symbol is { } symbol && symbol != FireblocksStoreConfig.UsdcSymbol) ||
+            (quote.ToTokenInfo?.Decimals is { } decimals && decimals != FireblocksStoreConfig.UsdcDecimals))
+            return "USD payment quote asset or metadata differs from the original Base Sepolia profile.";
+        if (!TryAtomic(quote.ToAmount, out var target))
+            return "USD payment quote has no positive exact atomic delivery target.";
+        if (!TryAtomic(deliveredAtomic, out var delivered) || delivered < target)
+            return "Delivered token amount is below the authoritative USD payment quote; no invoice credit is authorized.";
+        // No webhook/USD estimate, arbitrary tolerance, or 1:1 token assumption.
+        // A bound, completed payment satisfying its quote credits the requested USD.
+        return null;
+    }
+
+    private static bool TryUsd(string? value, out decimal amount) =>
+        decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out amount) && amount > 0m;
+
+    private static bool TryAtomic(string? value, out BigInteger amount)
+    {
+        amount = default;
+        return value is { Length: > 0 and <= 28 } &&
+            BigInteger.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out amount) && amount > 0;
     }
 
     private static bool HasPaymentEvidence(FlowSnapshot snapshot) => snapshot.PaymentEvidenceReported ||

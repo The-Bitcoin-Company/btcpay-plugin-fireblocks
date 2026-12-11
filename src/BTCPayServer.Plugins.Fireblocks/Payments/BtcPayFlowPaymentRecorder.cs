@@ -44,18 +44,22 @@ public sealed class BtcPayFlowPaymentRecorder(
         if (prompt is null || handler.ParsePaymentPromptDetails(prompt.Details).UseBaseSepoliaTestnet != Profile(attempt).UseBaseSepoliaTestnet)
             return FlowPaymentRecordResult.Conflict;
 
-        // USDC is accounted at the integration's fixed 1:1 USD policy, not via an
-        // exchange conversion. Persist the rate for prompts created by older versions.
-        if (invoice.TryGetRate(FireblocksStoreConfig.UsdcSymbol, out var rate) && rate != 1m)
-            return FlowPaymentRecordResult.Conflict;
-        if (rate == 0m)
+        if (!HasExpectedCredit(attempt, evidence)) return FlowPaymentRecordResult.Conflict;
+        // Preserve the live USDC/1:1 policy. Test USD flows use direct USD credit;
+        // their exact received USDC remains separate evidence, not a made-up rate.
+        if (!Profile(attempt).UseBaseSepoliaTestnet)
         {
-            if (!await EnsureUsdcRateAsync(invoice.Id))
+            if (invoice.TryGetRate(FireblocksStoreConfig.UsdcSymbol, out var rate) && rate != 1m)
                 return FlowPaymentRecordResult.Conflict;
-            invoice = await invoiceRepository.GetInvoice(attempt.InvoiceId);
-            prompt = invoice?.GetPaymentPrompt(handler.PaymentMethodId);
-            if (invoice is null || prompt is null)
-                return FlowPaymentRecordResult.Conflict;
+            if (rate == 0m)
+            {
+                if (!await EnsureUsdcRateAsync(invoice.Id))
+                    return FlowPaymentRecordResult.Conflict;
+                invoice = await invoiceRepository.GetInvoice(attempt.InvoiceId);
+                prompt = invoice?.GetPaymentPrompt(handler.PaymentMethodId);
+                if (invoice is null || prompt is null)
+                    return FlowPaymentRecordResult.Conflict;
+            }
         }
 
         var paymentData = CreatePaymentData(invoice, attempt, evidence, handler);
@@ -85,15 +89,29 @@ public sealed class BtcPayFlowPaymentRecorder(
         FlowSettlementEvidence evidence,
         FireblocksPaymentMethodHandler handler)
     {
-        if (payment.Value != evidence.TokenAmount || !FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, payment.Destination, evidence.Destination))
+        if (!HasExpectedCredit(attempt, evidence)) return false;
+        var testnet = Profile(attempt).UseBaseSepoliaTestnet;
+        var expectedValue = testnet ? evidence.CreditedUsd!.Value : evidence.TokenAmount;
+        if (payment.Value != expectedValue || !FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, payment.Destination, evidence.Destination))
             return false;
         var details = payment.GetDetails<FireblocksPaymentDetails>(handler);
+        // Crash recovery across the old test-only 1:1 recorder is safe only when
+        // actual tokens exactly equal USD and the existing invoice rate is 1:1.
+        var legacyTestCredit = testnet && payment.Currency == "USDC" && payment.Rate == 1m &&
+            evidence.TokenAmount == evidence.CreditedUsd && details.CreditedUsd is null;
+        if (payment.Currency != (testnet ? "USD" : "USDC") && !legacyTestCredit) return false;
+        if (!legacyTestCredit && details.CreditedUsd != evidence.CreditedUsd) return false;
         return details.AttemptId == attempt.Id && details.FlowId == attempt.FlowId &&
             details.TransactionId == evidence.TransactionId && details.AmountAtomic == evidence.AmountAtomic &&
             details.Asset == FireblocksStoreConfig.UsdcSymbol && details.Network == Profile(attempt).ChainName &&
             details.ChainId == Profile(attempt).ChainId &&
             FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, details.TokenAddress, Profile(attempt).TokenAddress) && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
     }
+
+    private static bool HasExpectedCredit(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) =>
+        Profile(attempt).UseBaseSepoliaTestnet
+            ? evidence.CreditedUsd is > 0m && evidence.CreditedUsd == attempt.RequestedUsd
+            : evidence.CreditedUsd is null;
 
     private static FireblocksStoreConfig Profile(FlowPaymentAttempt attempt)
     {
@@ -137,6 +155,8 @@ public sealed class BtcPayFlowPaymentRecorder(
         FlowSettlementEvidence evidence,
         FireblocksPaymentMethodHandler handler)
     {
+        if (!HasExpectedCredit(attempt, evidence)) throw new InvalidOperationException("Settlement has no bound accounting credit.");
+        var testnet = Profile(attempt).UseBaseSepoliaTestnet;
         var details = new FireblocksPaymentDetails
         {
             AttemptId = attempt.Id,
@@ -151,13 +171,14 @@ public sealed class BtcPayFlowPaymentRecorder(
             AmountAtomic = evidence.AmountAtomic,
             Destination = evidence.Destination,
             RequestedUsd = attempt.RequestedUsd,
+            CreditedUsd = evidence.CreditedUsd,
             SettlementCompletedAt = evidence.CompletedAt?.ToUnixTimeSeconds()
         };
         var blob = new PaymentBlob
         {
             Destination = evidence.Destination,
             PaymentMethodFee = 0m,
-            Divisibility = FireblocksStoreConfig.UsdcDecimals
+            Divisibility = testnet ? 2 : FireblocksStoreConfig.UsdcDecimals
         }.SetDetails(handler, details);
         return new PaymentData
         {
@@ -165,8 +186,8 @@ public sealed class BtcPayFlowPaymentRecorder(
             InvoiceDataId = invoice.Id,
             Created = evidence.ReceivedAt,
             Status = PaymentStatus.Settled,
-            Currency = FireblocksStoreConfig.UsdcSymbol,
-            Amount = evidence.TokenAmount
+            Currency = testnet ? "USD" : FireblocksStoreConfig.UsdcSymbol,
+            Amount = testnet ? evidence.CreditedUsd!.Value : evidence.TokenAmount
         }.SetBlob(handler.PaymentMethodId, blob);
     }
 }

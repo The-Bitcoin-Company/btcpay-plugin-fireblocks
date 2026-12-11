@@ -10,6 +10,8 @@
   "settlementConfig": {"strategy": "preferred_order", "settlements": [{"chainName": "EVM", "chainId": "84532", "tokenAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "symbol": "USDC", "tokenDecimals": 6}]},
   "destinationConfig": {"destinations": [{"chainName": "EVM", "type": "address", "identifier": "0x1111111111111111111111111111111111111111"}]},
   "disableSwaps": true,
+  "quoteVersion": 1,
+  "quote": {"version": 1, "toAmount": "2000000", "toChainName": "EVM", "toChainId": "84532", "toToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "toTokenInfo": {"symbol": "USDC", "decimals": 6}},
   "toChainName": "EVM",
   "settlementTxHash": "fixture-settlement-transaction",
   "settlement": {

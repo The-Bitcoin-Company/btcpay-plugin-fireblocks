@@ -336,13 +336,13 @@ Before accounting, reconciliation requires all of the following from the authori
 - exact store/invoice/attempt/Flow binding, environment, payment mode, and memo correlation;
 - settlement and destination configuration identical to the immutable creation request;
 - the attempt's original fixed profile: live Solana `SOL`/`101` and mainnet USDC mint, or test EVM/`84532` and Circle Base Sepolia test-USDC contract; `USDC`, six decimals, and the original merchant destination;
-- settlement status `completed`, usable destination-chain settlement transaction evidence, and a positive exact token amount. Test mode additionally requires exact same-token amount equality with the invoice request at 1:1; test funds cannot credit a live-profile prompt;
+- settlement status `completed`, usable destination-chain settlement transaction evidence, and a positive exact delivered token amount. Base Sepolia USD payments also require authenticated amount/currency matching the immutable USD request and delivery meeting the exact atomic target of the current version-matched quote, with no tolerance; test funds cannot credit a live-profile prompt;
 - execution state `source_confirmed` and risk state exactly `cleared`, also permitted by the store allowlist.
   `source_confirmed` alone, source-token transfers, execution completion, and browser returns are not merchant settlement.
 
 The server read is a bare Flow object. Delivered `settlement.amount` is an atomic-unit integer string;
 `25000000` is **25 USDC**, not 25 million USDC. Delivery identity is `settlementTxHash`, not source `txHash`.
-Missing required delivered amount, hash, asset metadata, or destination leaves the attempt unaccounted.
+Missing delivered amount, hash, network/contract or destination leaves the attempt unaccounted. For Base Sepolia only, missing symbol/decimals can be derived from exact delivered `EVM`/`84532`/canonical Circle-USDC identity; provided contradictory metadata is rejected. Live Solana metadata requirements are unchanged.
 The provider's `completed` state is not independent on-chain finality verification. For the live profile it is not proof of Solana `finalized` commitment; see the open finality question. Testnet settlement is not evidence of real-value readiness.
 
 One transaction and exact amount are reserved per attempt with a database concurrency check. A repeated
@@ -351,15 +351,12 @@ to that attempt. Payments are inserted with `PaymentStatus.Settled` through BTCP
 followed by its normal received-payment event and invoice watcher. The plugin never performs a standalone
 manual mark-paid operation.
 
-BTCPay's payment row uses currency `USDC`, six-decimal divisibility, the exact token amount, merchant
-destination, and transaction ID. Its details retain the Flow/attempt IDs, original network, `chainId` and `tokenAddress`, exact
-decimal and atomic token amounts, settlement timestamp, and requested USD separately. USDC is accounted
-at a fixed 1:1 USDC/USD policy; no exchange conversion is performed.
+Live Solana payment rows retain currency `USDC`, six-decimal divisibility and the exact token amount under the existing fixed 1:1 USDC/USD accounting policy. Base Sepolia USD payment rows instead credit the immutable requested amount in `USD` (two decimals), after validating the authenticated completed payment and its quote. The actual USDC received is retained separately in details (`Amount`, `AmountAtomic`, original chain/token/recipient) and the settlement reservation; `CreditedUsd` records the USD credit. Thus 2.004137 USDC can satisfy a $2 USD quote without pretending the tokens were exactly 2 or treating an estimated `amountUsd` as payment proof. No webhook estimate, arbitrary tolerance, current store profile or invented exchange rate authorizes credit. Legacy exact-par test payments are recognized for duplicate recovery only when their existing rate is 1:1 and token/credit evidence agrees.
 
 | Situation                               | Behavior                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Defensive partial/underpayment handling | Live profile: record only exact completed settlement evidence; BTCPay applies partial accounting. Test profile: mismatched same-token amounts remain unaccounted. Dynamic documents short payments as rejected in payment mode; fake short settlements test accounting defensively, not actual provider behavior. |
-| Overpayment                             | Live profile: record the full exact amount; BTCPay applies its normal overpaid exception/status behavior. Test profile: mismatched same-token amounts remain unaccounted.                                                                                                                                         |
+| Defensive partial/underpayment handling | Live profile: record only exact completed settlement evidence; BTCPay applies partial accounting. Base Sepolia USD profile: actual delivery below its authoritative quote, a changed USD request/currency, deposit mode or insufficient quote evidence cannot credit. Dynamic documents short payments as rejected in payment mode; contradictory completed-underquote fixtures remain rejected defensively. |
+| Overpayment                             | Live profile: record the full exact amount; BTCPay applies its normal overpaid exception/status behavior. Base Sepolia USD profile: preserve exact token overdelivery as evidence, but credit only the verified original requested USD amount rather than an invented USD overpayment.                                                                                                                                         |
 | Expired link/late settlement            | Do not discard authoritative funds evidence. BTCPay applies its normal late-payment behavior rather than treating execution time as settlement.                                                                                     |
 | Multiple attempts                       | Reconcile each stored Flow binding independently; each distinct verified transaction can be a payment, subject to BTCPay idempotence.                                                                                               |
 | Risk review/hold                        | Keep the attempt outstanding without a payment; a later authoritative acceptable risk state can settle it.                                                                                                                          |

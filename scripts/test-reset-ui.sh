@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Real cookie-authenticated settings forms on an owned, socket-only fixture DB.
+# Real settings forms or settlement recovery on an owned, socket-only fixture DB.
 # Prerequisite: scripts/ci.sh built/published the plugin and pinned host.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo=$PWD
+case "${1:-}" in
+  "") exercise=dev/exercise_reset_ui.py ;;
+  --usd-settlement) exercise=dev/exercise_usd_settlement.py ;;
+  *) echo "Usage: $0 [--usd-settlement]" >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]]
 [[ -f artifacts/publish/BTCPayServer.Plugins.Fireblocks.dll ]]
 [[ -f submodules/btcpayserver/BTCPayServer/bin/Release/net10.0/BTCPayServer.dll ]]
 root=$(mktemp -d /tmp/fb31-ui-XXXXXX)
@@ -47,4 +53,4 @@ for attempt in range(120):
 else:
     raise SystemExit('Disposable settings UI did not become ready')
 PY
-python3 "$repo/dev/exercise_reset_ui.py" "$root" "$port"
+python3 "$repo/$exercise" "$root" "$port"

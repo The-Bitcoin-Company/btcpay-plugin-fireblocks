@@ -33,6 +33,7 @@ public sealed class FireblocksPaymentDetails
     public string AmountAtomic { get; init; } = string.Empty;
     public string Destination { get; init; } = string.Empty;
     public decimal RequestedUsd { get; init; }
+    public decimal? CreditedUsd { get; init; }
     public long? SettlementCompletedAt { get; init; }
 }
 
@@ -70,14 +71,17 @@ public sealed class FireblocksPaymentMethodHandler(
             throw new PaymentMethodUnavailableException("Fireblocks Flow currently supports only USD invoices.");
         if (context.InvoiceEntity.Price <= 0)
             throw new PaymentMethodUnavailableException("Fireblocks Flow requires a fixed, positive invoice amount.");
-        var hasUsdcRate = context.InvoiceEntity.TryGetRate(FireblocksStoreConfig.UsdcSymbol, out var usdcRate);
-        if (hasUsdcRate && usdcRate != 1m)
-            throw new PaymentMethodUnavailableException("Fireblocks Flow requires the fixed 1:1 USDC/USD accounting rate.");
-        if (!hasUsdcRate)
-            context.InvoiceEntity.AddRate(
-                new BTCPayServer.Rating.CurrencyPair(FireblocksStoreConfig.UsdcSymbol, "USD"), 1m);
-
         var config = ParsePaymentMethodConfig(context.PaymentMethodConfig);
+        if (!config.UseBaseSepoliaTestnet)
+        {
+            var hasUsdcRate = context.InvoiceEntity.TryGetRate(FireblocksStoreConfig.UsdcSymbol, out var usdcRate);
+            if (hasUsdcRate && usdcRate != 1m)
+                throw new PaymentMethodUnavailableException("Fireblocks Flow requires the fixed 1:1 USDC/USD accounting rate.");
+            if (!hasUsdcRate)
+                context.InvoiceEntity.AddRate(
+                    new BTCPayServer.Rating.CurrencyPair(FireblocksStoreConfig.UsdcSymbol, "USD"), 1m);
+        }
+
         var errors = config.Validate(_allowLocalEndpoints);
         if (errors.Count != 0)
             throw new PaymentMethodUnavailableException("Fireblocks Flow store configuration is incomplete or invalid.");

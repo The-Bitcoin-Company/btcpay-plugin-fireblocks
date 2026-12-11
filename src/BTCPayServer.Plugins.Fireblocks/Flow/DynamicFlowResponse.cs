@@ -1,13 +1,22 @@
 using System.Globalization;
 using System.Numerics;
+using System.Text.Json;
 
 namespace BTCPayServer.Plugins.Fireblocks.Flow;
 
 /// <summary>Dynamic v0 server read contract, distinct from our accounting model.</summary>
 public sealed class DynamicFlowResponse
 {
+    private static readonly JsonSerializerOptions QuoteSerializer = new(JsonSerializerDefaults.Web);
     public string? Id { get; init; }
     public string? Mode { get; init; }
+    public string? Amount { get; init; }
+    public string? Currency { get; init; }
+    // Decode optional quote evidence without making legacy live reconciliation
+    // depend on quote shapes it never used. Missing/invalid evidence fails the
+    // Base Sepolia USD policy later; it cannot authorize credit.
+    public JsonElement? QuoteVersion { get; init; }
+    public JsonElement? Quote { get; init; }
     public string? ExecutionState { get; init; }
     public string? SettlementState { get; init; }
     public string? RiskState { get; init; }
@@ -27,6 +36,10 @@ public sealed class DynamicFlowResponse
         Id = Id,
         EnvironmentId = environmentId,
         Mode = Mode,
+        RequestedAmount = Amount,
+        Currency = Currency,
+        QuoteVersion = ReadQuoteVersion(),
+        Quote = ReadQuote(),
         Status = ExecutionState,
         PaymentEvidenceReported = !string.IsNullOrEmpty(TxHash) || !string.IsNullOrEmpty(ExchangeTransactionId) ||
             !string.IsNullOrEmpty(SettlementTxHash) || SettledAmount is not (null or "0") || Settlement is not null,
@@ -50,6 +63,21 @@ public sealed class DynamicFlowResponse
             CompletedAt = Settlement?.CompletedAt
         }
     };
+
+    private int? ReadQuoteVersion()
+    {
+        if (QuoteVersion is not { } raw) return null;
+        if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt32(out var number)) return number;
+        return raw.ValueKind == JsonValueKind.String && int.TryParse(raw.GetString(), NumberStyles.None,
+            CultureInfo.InvariantCulture, out var value) ? value : null;
+    }
+
+    private FlowQuoteEvidence? ReadQuote()
+    {
+        if (Quote is not { ValueKind: JsonValueKind.Object } raw) return null;
+        try { return raw.Deserialize<FlowQuoteEvidence>(QuoteSerializer); }
+        catch (JsonException) { return null; }
+    }
 
     private static string? TokenAmount(string? atomic)
     {

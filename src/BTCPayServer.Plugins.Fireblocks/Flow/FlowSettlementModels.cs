@@ -26,6 +26,11 @@ public sealed class FlowSnapshot
     [JsonPropertyName("destinationConfig")]
     public FlowDestinationConfig? DestinationConfig { get; init; }
 
+    public string? RequestedAmount { get; init; }
+    public string? Currency { get; init; }
+    public int? QuoteVersion { get; init; }
+    public FlowQuoteEvidence? Quote { get; init; }
+
     // Funding fields from the authenticated read, never a browser notification.
     public bool PaymentEvidenceReported { get; init; }
 
@@ -83,6 +88,16 @@ public sealed class FlowSettlementStatus
     public DateTimeOffset? CompletedAt { get; init; }
 }
 
+public sealed class FlowQuoteEvidence
+{
+    public int? Version { get; init; }
+    public string? ToAmount { get; init; }
+    public string? ToChainName { get; init; }
+    public string? ToChainId { get; init; }
+    public string? ToToken { get; init; }
+    public DynamicTokenInfo? ToTokenInfo { get; init; }
+}
+
 public sealed class FlowRiskStatus
 {
     [JsonPropertyName("status")]
@@ -96,4 +111,5 @@ public sealed record FlowSettlementEvidence(
     decimal TokenAmount,
     DateTimeOffset ReceivedAt,
     string Destination,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    decimal? CreditedUsd = null);

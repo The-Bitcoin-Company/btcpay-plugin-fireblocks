@@ -121,6 +121,7 @@ public class FlowReconciliationServiceTests
             json["destinationConfig"]!["destinations"]![0]!["identifier"] = request.DestinationConfig.Destinations[0].Identifier.ToLowerInvariant();
             json["settlementConfig"]!["settlements"]![0]!["tokenAddress"] = profile.TokenAddress.ToLowerInvariant();
         }
+        if (testnet) AttachUsdQuote(json, request);
         var wire = System.Text.Json.JsonSerializer.Deserialize<DynamicFlowResponse>(json.ToJsonString(),
             new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         var recorder = new FakePaymentRecorder();
@@ -144,7 +145,7 @@ public class FlowReconciliationServiceTests
 
     [Theory]
     [MemberData(nameof(DeliveredFields))]
-    public async Task WireProfileMismatchNamesTheFieldWithoutEchoingProviderValues(bool testnet, string field, string kind)
+    public async Task WireProfileChecksRejectContradictionsAndOnlyDeriveCanonicalMissingMetadata(bool testnet, string field, string kind)
     {
         var factory = TestDbContextFactory.Create();
         using var connection = factory.OwnedConnection;
@@ -168,8 +169,14 @@ public class FlowReconciliationServiceTests
 
         await service.ReconcileOutstandingAsync();
 
-        Assert.Empty(recorder.Payments);
         var persisted = (await new FlowPaymentAttemptRepository(factory).GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
+        if (testnet && (field is "symbol" or "decimals") && kind != "mismatch")
+        {
+            Assert.Single(recorder.Payments);
+            Assert.Equal(FlowAttemptState.Settled, persisted.State);
+            return;
+        }
+        Assert.Empty(recorder.Payments);
         Assert.Equal(FlowAttemptState.Created, persisted.State);
         Assert.Null(persisted.SettlementTransactionId);
         Assert.Null(persisted.SettlementAmount);
@@ -245,7 +252,23 @@ public class FlowReconciliationServiceTests
         wire["settlementConfig"] = JsonSerializer.SerializeToNode(request.SettlementConfig);
         wire["destinationConfig"] = JsonSerializer.SerializeToNode(request.DestinationConfig);
         wire["settlement"]!["toAddress"] = request.DestinationConfig.Destinations[0].Identifier;
+        wire["settlement"]!["amount"] = (attempt.RequestedUsd * 1_000_000m).ToString("0", CultureInfo.InvariantCulture);
+        if (testnet) AttachUsdQuote(wire, request);
         return wire;
+    }
+
+    private static void AttachUsdQuote(JsonNode wire, FlowPaymentLinkRequest request)
+    {
+        var token = request.SettlementConfig.Settlements[0];
+        wire["amount"] = request.Amount;
+        wire["currency"] = request.Currency;
+        wire["quoteVersion"] = 1;
+        wire["quote"] = JsonSerializer.SerializeToNode(new FlowQuoteEvidence
+        {
+            Version = 1, ToChainName = token.ChainName, ToChainId = token.ChainId, ToToken = token.TokenAddress,
+            ToAmount = (decimal.Parse(request.Amount, CultureInfo.InvariantCulture) * 1_000_000m).ToString("0", CultureInfo.InvariantCulture),
+            ToTokenInfo = new DynamicTokenInfo { Symbol = token.Symbol, Decimals = token.TokenDecimals }
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 
     private static FlowReconciliationService WireService(TestDbContextFactory factory, Func<JsonNode> wire, FakePaymentRecorder recorder) =>
@@ -634,6 +657,14 @@ public class FlowReconciliationServiceTests
             EnvironmentId = wrongField == "environment" ? "env_other" : attempt.EnvironmentId,
             Mode = "payment",
             Status = flowStatus,
+            RequestedAmount = request.Amount,
+            Currency = request.Currency,
+            QuoteVersion = 1,
+            Quote = new FlowQuoteEvidence
+            {
+                Version = 1, ToChainName = config.ChainName, ToChainId = config.ChainId, ToToken = config.TokenAddress,
+                ToAmount = (attempt.RequestedUsd * 1_000_000m).ToString("0", CultureInfo.InvariantCulture)
+            },
             Memo = new FlowMemo
             {
                 InvoiceId = attempt.InvoiceId,

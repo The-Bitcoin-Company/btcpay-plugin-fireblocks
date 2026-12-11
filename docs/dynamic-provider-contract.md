@@ -39,7 +39,8 @@ examples or schema-derived examples, **not captured live responses**:
 | `settlement.json` | Flow webhooks' completed Solana example; placeholder transaction retained |
 | `risk.json` | Constructed from documented envelope and risk transition; synthetic IDs |
 | `flow-read.json` | Constructed from OpenAPI `Flow`/`FlowSettlementData` and API guide; synthetic memo, destination, transaction IDs; deliberately different USD valuation to prove it is not credited |
-| `flow-read-base-sepolia.json` | Schema-derived Base Sepolia completed-read fixture with synthetic identities, recipient and transaction; **not** an observed staging capture and not proof of the reported mapping failure |
+| `flow-read-base-sepolia.json` | Schema-derived Base Sepolia completed-read/quote fixture with synthetic identities, recipient and transaction; **not** an observed staging capture |
+| `reported-base-sepolia-usd-shape.json` | Reconstructed from the review's missing normalized metadata and event amount `2004137` / estimate `1.9999996962529072`, plus public server schema; quote target, identities and receipt are synthetic assumptions for tests, **not a captured authenticated tenant GET** |
 
 None contains a usable credential or proof of a real payment. Documentation-backed fixtures do not
 establish that a particular enabled tenant deploys precisely this schema. Capture sanitized,
@@ -105,7 +106,7 @@ UI payment-method filtering is not an API enforcement boundary.
 
 ## Settlement evidence → accounting
 
-`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model. Delivered-profile rejection names each failing field (chain family, chain ID, token address, symbol, decimals, recipient) and distinguishes missing from mismatched evidence without echoing raw values. See the [staging diagnostic follow-up](base-sepolia.md#delivered-payment-diagnostic-follow-up): the actual completed $2/$3 staging reads have not been supplied here, so no field-mapping correction or successful staging accounting is claimed. Keep the existing attempts/configuration intact for normal polling recovery after the mismatch is verified and fixed.
+`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model. Delivered-profile rejection names each failing field (chain family, chain ID, token address, symbol, decimals, recipient) and distinguishes missing from mismatched evidence without echoing raw values. See the [current optional-metadata/USD correction](base-sepolia.md#optional-metadata-and-usd-quote-accounting-correction). The actual completed staging server GET has not been supplied here; the reported normalized missing metadata plus authoritative optional-field contract justify the narrowly bound derivation, but reconstructed fixtures are not real tenant captures or verified staging accounting. Keep existing attempts/configuration intact for normal polling recovery and verify their server amount/quote and final invoice state after deployment.
 
 | Authoritative field | Validation/accounting use |
 | - | - |
@@ -121,10 +122,7 @@ UI payment-method filtering is not an API enforcement boundary.
 | `settlement.completedAt` | Optional provider completion timestamp; existing receipt-time fallback remains distinct |
 | `settlement.amountUsd`, requested `amount`, `quote.toAmount` | Not settlement token evidence; never substitute for absent delivered amount |
 
-Amount, token metadata, and settlement hash can be absent even for a completed flow. This plugin
-fails closed when required evidence is missing: it has **no on-chain verification fallback**. A new
-unknown execution or risk state also cannot credit funds. Reservation, exact amount checks, BTCPay
-payment insertion, restart recovery, and the fixed 1:1 USDC/USD accounting policy remain unchanged for live mode. Test mode also requires delivered token amount to equal the requested USD amount exactly, and the real recorder requires the invoice prompt and immutable attempt to belong to the same profile. Payment details retain that original network, chain ID and token address.
+Amount, token metadata, and settlement hash can be absent even for a completed flow. Missing delivered amount or transaction still fails closed: there is **no on-chain verification fallback**. Only for exact delivered EVM/84532/canonical Circle test-USDC can absent symbol/decimals be derived as USDC/6; provided contradictions still fail. Unknown execution or risk states cannot credit funds. Reservation, BTCPay payment insertion, restart recovery and fixed 1:1 USDC/USD accounting remain unchanged for live Solana. Base Sepolia USD requests instead use the authenticated immutable USD amount and version-matched quote, never numeric token/USD equality or an estimated USD value. Payment rows credit original USD while details/reservations preserve actual USDC and `CreditedUsd`; the invoice prompt and immutable attempt must still belong to the same profile.
 
 Dynamic describes `completed` as delivered and ready for fulfillment. The inspected documentation
 does **not** specify an independently verified destination finality guarantee. For live Solana, it does not specify a commitment level, minimum confirmation count, fork/reorg guarantee, or finalized slot. `confirmations` on the flow is not documented as destination finality. Do not present
@@ -133,7 +131,7 @@ finality guarantee or separately approve an RPC verification design before real-
 
 The live-profile HTTP fake under/overpayment exercises remain defensive accounting tests, not claims that Dynamic
 payment mode accepts short payments: the guide says short `payment` flows do not settle, whereas
-`deposit` mode can settle short. No deposit mode support is added here.
+`deposit` mode can settle short. No deposit mode support is added here. Base Sepolia USD completion now additionally binds the server's immutable amount/currency and current quote version; actual delivered atomic tokens must meet its positive `toAmount`. Quote asset labels can be absent because there is exactly one fixed configured and independently verified delivered asset; supplied chain/token/metadata contradictions are rejected. Missing/stale quote or true underdelivery remains unaccounted. Requested USD is credited in USD, separately from delivered USDC; no `amountUsd` estimate is parsed for credit.
 
 ## Remaining provider questions / real-value acceptance prerequisites
 
