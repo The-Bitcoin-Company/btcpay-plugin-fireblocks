@@ -92,8 +92,32 @@
     <p class="text-danger">This disables checkout and clears all local Fireblocks credentials, addresses, signer and sweep settings.
         You lose local signing access: keep your recovery package and passphrase before proceeding. No funds are moved and no provider wallets are deleted.
         Invoice, payment and transaction history and unrelated settings remain. Outstanding Flow attempts or legacy transfers in this store block reset.
-        An expired BTCPay invoice does not prove that its provider payment is reconciled; wait for provider reconciliation before retrying.
+        Invoice expiry alone does not prove that no funds moved. An ordinary reset first checks known Flow IDs with the provider.
+        Provider-confirmed terminal expiry without payment or settlement releases the blocker; a Console “abandoned” label alone does not.
         There is no saved profile to switch back to. Stop all older plugin instances before upgrading.</p>
+    @if (Model.ResetStatus.LegacyBlocker is { } legacyBlocker)
+    {
+        <p class="alert alert-danger">@legacyBlocker Reconcile the outgoing transfer or legacy provisioning operation before reset; Reset anyway cannot bypass it.</p>
+    }
+    @if (Model.ResetStatus.Attempts.Count != 0)
+    {
+        <h4>Unresolved attempts in this store</h4>
+        <table class="table" id="fireblocks-reset-blockers">
+            <thead><tr><th>Invoice / local attempt</th><th>State and evidence</th><th>Next action</th></tr></thead>
+            <tbody>
+            @foreach (var blocker in Model.ResetStatus.Attempts)
+            {
+                <tr>
+                    <td><a href="@Url.Content($"~/invoices/{blocker.InvoiceId}")">@blocker.InvoiceId</a><br /><code>@blocker.AttemptId</code></td>
+                    <td>@blocker.State<br />@blocker.Evidence</td>
+                    <td>@if (blocker.CanOverride) { <span>Review Reset anyway below, or reconcile with the provider.</span> }
+                        else if (blocker.OverrideAvailableAt is { } eligibleAt) { <span>Reconcile, or wait until @eligibleAt.ToString("u") and reload.</span> }
+                        else { <span>Expire this invoice locally, wait one hour, then reload. Missing or non-expired invoices cannot be overridden.</span> }</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
     <form method="post" asp-action="ResetNetwork" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
         <input type="hidden" name="useBaseSepoliaTestnet" value="@((!Model.SavedTestnet).ToString().ToLowerInvariant())" />
         <div class="form-check mb-3">
@@ -103,6 +127,23 @@
         <button type="submit" class="btn btn-danger">Reset Fireblocks setup and change network to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet")</button>
         <a asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]" class="btn btn-secondary">Cancel</a>
     </form>
+    @if (Model.ResetStatus.CanOverride)
+    {
+        <h4 class="mt-4">Reset anyway — retain unresolved history</h4>
+        <p class="alert alert-danger">Some payments may have been sent or may still settle. This erases the credentials needed for automatic reconciliation.
+            Affected attempts remain explicitly unresolved and require manual accounting; they are not marked failed or paid.
+            Retain your recovery package and passphrase. No funds are moved. Late deposits can arrive without provider notifications even after terminal expiry.</p>
+        <form method="post" asp-action="ResetNetwork" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
+            <input type="hidden" name="useBaseSepoliaTestnet" value="@((!Model.SavedTestnet).ToString().ToLowerInvariant())" />
+            <input type="hidden" name="resetAnyway" value="true" />
+            <input type="hidden" name="expectedAttempts" value="@Model.ResetStatus.Confirmation" />
+            <div class="form-check"><input id="force-confirm-reset" name="confirmed" type="checkbox" value="true" required class="form-check-input" />
+                <label for="force-confirm-reset">I confirm loss of local signing access and possession of the recovery package and passphrase.</label></div>
+            <div class="form-check"><input id="manual-accounting" name="acceptManualAccounting" type="checkbox" value="true" required class="form-check-input" />
+                <label for="manual-accounting">I reviewed every listed invoice and accept that erasing credentials stops automatic reconciliation and may require manual accounting of funds sent or still settling.</label></div>
+            <button type="submit" class="btn btn-danger mt-3">Reset anyway to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet")</button>
+        </form>
+    }
 }
 <script>
     (() => {

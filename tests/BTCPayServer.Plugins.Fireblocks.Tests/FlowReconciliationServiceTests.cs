@@ -307,11 +307,9 @@ public class FlowReconciliationServiceTests
     }
 
     [Theory]
-    [InlineData("failed", FlowAttemptState.Failed)]
-    [InlineData("cancelled", FlowAttemptState.Cancelled)]
-    public async Task FailedOrCancelledFlowDoesNotCreditEvenWithCompletedSettlement(
-        string status,
-        FlowAttemptState expected)
+    [InlineData("failed")]
+    [InlineData("cancelled")]
+    public async Task FailedOrCancelledFlowWithContradictorySettlementRemainsUnresolved(string status)
     {
         var factory = TestDbContextFactory.Create();
         var attempt = await SeedAttempt(factory);
@@ -322,7 +320,7 @@ public class FlowReconciliationServiceTests
 
         Assert.Empty(recorder.Payments);
         var persisted = await new FlowPaymentAttemptRepository(factory).GetByFlowIdAsync("store", "flow-1");
-        Assert.Equal(expected, persisted!.State);
+        Assert.Equal(FlowAttemptState.Created, persisted!.State);
     }
 
     [Fact]

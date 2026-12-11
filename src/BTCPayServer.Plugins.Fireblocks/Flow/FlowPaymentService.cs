@@ -57,7 +57,7 @@ public sealed class FlowPaymentService(
             }
             if (previous is { State: FlowAttemptState.Created })
                 return previous;
-            if (previous is { State: FlowAttemptState.Creating or FlowAttemptState.Uncertain })
+            if (previous is { State: FlowAttemptState.Creating or FlowAttemptState.Uncertain or FlowAttemptState.ManualReconciliationRequired })
                 throw new FlowPaymentCreationException(
                     "A previous Flow creation has an uncertain outcome. It remains recorded and will not be retried without explicit reconciliation.",
                     uncertain: true);

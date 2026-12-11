@@ -2,6 +2,8 @@ using BTCPayServer.Abstractions.Constants;
 using BTCPayServer.Client;
 using BTCPayServer.Data;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
+using BTCPayServer.Plugins.Fireblocks.Data;
+using BTCPayServer.Plugins.Fireblocks.Flow;
 using BTCPayServer.Plugins.Fireblocks.Payments;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,18 +19,20 @@ public sealed class UIFireblocksController(
     IStoreConfigurationWriter storeWriter,
     FireblocksPaymentMethodHandler handler,
     IConfiguration configuration,
-    IFireblocksStoreGuard? storeGuard = null) : Controller
+    IFireblocksStoreGuard? storeGuard = null,
+    IFlowReconciliationService? reconciliation = null,
+    IFlowPaymentAttemptRepository? attempts = null) : Controller
 {
     // External plugin Razor views compile under /Views, not the host's area path.
     private const string ConfigureView = "/Views/UIFireblocks/Configure.cshtml";
     private StoreData CurrentStore => HttpContext.GetStoreData();
 
     [HttpGet]
-    public Task<IActionResult> Configure()
+    public async Task<IActionResult> Configure()
     {
         var stored = CurrentStore.GetPaymentMethodConfig(handler.PaymentMethodId);
         var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);
-        return Task.FromResult<IActionResult>(View(ConfigureView, ToViewModel(config, CurrentStore)));
+        return await SettingsView(config);
     }
 
     [HttpPost]
@@ -64,6 +68,8 @@ public sealed class UIFireblocksController(
             model.HasApiCredential = !string.IsNullOrEmpty(config.ApiCredential);
             model.WebhookSecret = string.Empty;
             model.HasWebhookSecret = !string.IsNullOrEmpty(config.WebhookSecret);
+            model.ResetStatus = storeGuard is null ? FireblocksResetStatus.Empty :
+                await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
             return View(ConfigureView, model);
         }
 
@@ -78,12 +84,22 @@ public sealed class UIFireblocksController(
 
     [HttpPost("reset-network")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ResetNetwork(bool useBaseSepoliaTestnet, bool confirmed)
+    public async Task<IActionResult> ResetNetwork(bool useBaseSepoliaTestnet, bool confirmed,
+        bool resetAnyway = false, bool acceptManualAccounting = false, string? expectedAttempts = null)
     {
         if (storeGuard is null) throw new InvalidOperationException("Store reset guard is unavailable.");
         try
         {
-            await storeGuard.ResetAsync(CurrentStore.Id, useBaseSepoliaTestnet, confirmed, HttpContext.RequestAborted);
+            if (confirmed && reconciliation is not null && attempts is not null)
+            {
+                var status = await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
+                foreach (var invoiceId in status.Attempts.Select(a => a.InvoiceId).Distinct())
+                foreach (var attempt in await attempts.ListAsync(CurrentStore.Id, invoiceId, HttpContext.RequestAborted))
+                    if (attempt.State == FlowAttemptState.Created && attempt.FlowId is not null)
+                        await reconciliation.ReconcileAsync(CurrentStore.Id, attempt.FlowId, HttpContext.RequestAborted);
+            }
+            await storeGuard.ResetAsync(CurrentStore.Id, useBaseSepoliaTestnet, confirmed, HttpContext.RequestAborted,
+                resetAnyway, acceptManualAccounting, expectedAttempts);
             TempData[WellKnownTempData.SuccessMessage] = "Fireblocks setup reset. Checkout is disabled; configure the new network from blank settings.";
         }
         catch (InvalidOperationException exception)
@@ -94,9 +110,17 @@ public sealed class UIFireblocksController(
             ModelState.AddModelError(string.Empty, exception.Message);
             var stored = CurrentStore.GetPaymentMethodConfig(handler.PaymentMethodId);
             var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);
-            return View(ConfigureView, ToViewModel(config, CurrentStore));
+            return await SettingsView(config);
         }
         return RedirectToAction(nameof(Configure), new { storeId = CurrentStore.Id });
+    }
+
+    private async Task<ViewResult> SettingsView(FireblocksStoreConfig config)
+    {
+        var model = ToViewModel(config, CurrentStore);
+        model.ResetStatus = storeGuard is null ? FireblocksResetStatus.Empty :
+            await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
+        return View(ConfigureView, model);
     }
 
     private static FireblocksStoreConfigViewModel ToViewModel(FireblocksStoreConfig config, StoreData store) => new()

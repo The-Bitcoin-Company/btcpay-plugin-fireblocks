@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using BTCPayServer;
 using BTCPayServer.Data;
 using BTCPayServer.Plugins.Fireblocks.Data;
 using BTCPayServer.Plugins.Fireblocks.Flow;
@@ -14,13 +15,15 @@ public interface IFireblocksStoreGuard
 {
     Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default, bool exclusive = false);
     Task AssertCurrentAsync(string storeId, FireblocksStoreConfig supplied, CancellationToken cancellationToken = default);
-    Task ResetAsync(string storeId, bool testnet, bool confirmed, CancellationToken cancellationToken = default);
+    Task<FireblocksResetStatus> GetResetStatusAsync(string storeId, CancellationToken cancellationToken = default);
+    Task ResetAsync(string storeId, bool testnet, bool confirmed, CancellationToken cancellationToken = default,
+        bool resetAnyway = false, bool acceptManualAccounting = false, string? expectedAttempts = null);
 }
 
 // A transaction-scoped PostgreSQL advisory lock covers the whole operation, including
 // host writes made on separate connections. Unlike a process semaphore it protects replicas.
 public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
-    IDbContextFactory<FireblocksDbContext> attempts, IHttpContextAccessor httpContext) : IFireblocksStoreGuard
+    IDbContextFactory<FireblocksDbContext> attempts, IHttpContextAccessor httpContext, TimeProvider? timeProvider = null) : IFireblocksStoreGuard
 {
     public async Task<IAsyncDisposable> LockAsync(string storeId, CancellationToken cancellationToken = default, bool exclusive = false)
     {
@@ -57,18 +60,79 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
             throw new FlowPaymentCreationException("Fireblocks setup changed or checkout is disabled. Reload the invoice before trying again.", false);
     }
 
-    public async Task ResetAsync(string storeId, bool testnet, bool confirmed, CancellationToken cancellationToken = default)
+    public async Task<FireblocksResetStatus> GetResetStatusAsync(string storeId, CancellationToken cancellationToken = default)
+    {
+        await using var flow = await attempts.CreateDbContextAsync(cancellationToken);
+        var outstanding = await flow.PaymentAttempts.AsNoTracking().Where(a => a.StoreId == storeId &&
+            (a.State == FlowAttemptState.Creating || a.State == FlowAttemptState.Uncertain || a.State == FlowAttemptState.Created))
+            .ToArrayAsync(cancellationToken);
+        await using var context = CreateContext();
+        var invoiceIds = outstanding.Select(a => a.InvoiceId).Distinct().ToArray();
+        var invoices = await context.Invoices.AsNoTracking().Where(i => i.StoreDataId == storeId && invoiceIds.Contains(i.Id))
+            .ToDictionaryAsync(i => i.Id, cancellationToken);
+        var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+        var blockers = outstanding.Select(a =>
+        {
+            DateTimeOffset? eligibleAt = null;
+            if (invoices.TryGetValue(a.InvoiceId, out var invoice) && invoice.Status == InvoiceData.Expired)
+            {
+                try
+                {
+                    var expiry = invoice.GetBlob()?.ExpirationTime;
+                    if (expiry is { } deadline && deadline != default)
+                        eligibleAt = deadline.AddHours(1);
+                }
+                catch (Exception ex) when (ex is JsonException or NBitcoin.JsonConverters.JsonObjectException or FormatException or ArgumentException) { }
+            }
+            var attemptGrace = a.CreatedAt.AddHours(1);
+            if (eligibleAt is { } at && attemptGrace > at) eligibleAt = attemptGrace;
+            // Do not display raw provider errors, IDs or URLs: only locally-generated
+            // diagnostics/statuses are useful here, and old data may contain secrets.
+            var evidence = a.SettlementTransactionId is not null ? "Settlement transaction reserved; accounting may be incomplete. " : "";
+            evidence += a.ProviderStatus switch
+            {
+                "broadcasted" or "source_detected" or "source_confirmed" => "Provider reports funds sent or detected. ",
+                _ => "No absence of payment has been established. "
+            };
+            if (a.Error?.StartsWith("Provider evidence: ", StringComparison.Ordinal) == true)
+                evidence += a.Error;
+            return new FireblocksResetBlocker(a.Id, a.InvoiceId, a.State, evidence, eligibleAt, eligibleAt <= now);
+        }).ToArray();
+        string? legacyError = null;
+        var settings = await context.StoreSettings.AsNoTracking().Where(s => s.StoreId == storeId &&
+            (s.Name == "Fireblocks.VaultSweeps" || s.Name == "Fireblocks.CollectionVault")).ToListAsync(cancellationToken);
+        try
+        {
+            ReadReconciledRecords(settings.SingleOrDefault(s => s.Name == "Fireblocks.VaultSweeps")?.Value);
+            ReadResolvedCollectionHistory(settings.SingleOrDefault(s => s.Name == "Fireblocks.CollectionVault")?.Value);
+        }
+        catch (InvalidOperationException exception) { legacyError = exception.Message; }
+        return new(blockers, legacyError);
+    }
+
+    public async Task ResetAsync(string storeId, bool testnet, bool confirmed, CancellationToken cancellationToken = default,
+        bool resetAnyway = false, bool acceptManualAccounting = false, string? expectedAttempts = null)
     {
         if (!confirmed)
             throw new InvalidOperationException("Confirm loss of local signing access and possession of the recovery package and passphrase before resetting.");
         await using var lease = await LockAsync(storeId, cancellationToken, exclusive: true);
-        await using var flow = await attempts.CreateDbContextAsync(cancellationToken);
-        if (await flow.PaymentAttempts.AnyAsync(a => a.StoreId == storeId &&
-            (a.State == FlowAttemptState.Creating || a.State == FlowAttemptState.Uncertain || a.State == FlowAttemptState.Created), cancellationToken))
-            throw new InvalidOperationException("Reset is blocked while a Flow attempt still needs reconciliation.");
-
+        var status = await GetResetStatusAsync(storeId, cancellationToken);
         await using var context = CreateContext();
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        if (resetAnyway)
+        {
+            // Host invoice workers do not use store admission. Lock the actual
+            // invoice rows before the authoritative expiry/status recheck.
+            foreach (var invoiceId in status.Attempts.Select(a => a.InvoiceId).Distinct().Order(StringComparer.Ordinal))
+                await context.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT 1 FROM "Invoices" WHERE "Id" = {invoiceId} AND "StoreDataId" = {storeId} FOR UPDATE
+                    """, cancellationToken);
+            status = await GetResetStatusAsync(storeId, cancellationToken);
+        }
+        if (status.LegacyBlocker is not null) throw new InvalidOperationException(status.LegacyBlocker);
+        if (status.Attempts.Count != 0 && (!resetAnyway || !acceptManualAccounting || !status.CanOverride ||
+            !string.Equals(expectedAttempts, status.Confirmation, StringComparison.Ordinal)))
+            throw new InvalidOperationException("Reset is blocked by this store's unresolved Flow attempts listed below. Reconcile with the provider, or review Reset anyway after every affected invoice has been expired for one hour. Reload if the attempt list changed.");
         var store = await context.Stores.SingleAsync(s => s.Id == storeId, cancellationToken);
         var currentToken = store.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod);
         if (currentToken is not null && FireblocksStoreConfig.Parse(currentToken, JsonSerializer.CreateDefault()).UseBaseSepoliaTestnet == testnet)
@@ -98,6 +162,19 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
         blob.SetExcluded(FireblocksPaymentMethodHandler.PaymentMethod, true);
         store.SetStoreBlob(blob);
         await context.SaveChangesAsync(cancellationToken);
+        // Both contexts use the host database. Use this transaction for the history
+        // transition as well: a crash cannot leave erased credentials with a polling
+        // attempt, or retire an attempt while leaving the old checkout active.
+        foreach (var blocker in status.Attempts)
+        {
+            var changed = await context.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "Fireblocks".fireblocks_payment_attempts
+                SET state = {(int)FlowAttemptState.ManualReconciliationRequired}
+                WHERE id = {blocker.AttemptId} AND store_id = {storeId}
+                  AND state IN (0, 1, 2)
+                """, cancellationToken);
+            if (changed != 1) throw new InvalidOperationException("Flow attempts changed during reset. Reload and review them again.");
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 

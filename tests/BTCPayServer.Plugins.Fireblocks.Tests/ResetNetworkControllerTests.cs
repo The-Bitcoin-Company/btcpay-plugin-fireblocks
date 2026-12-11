@@ -112,7 +112,7 @@ public sealed class ResetNetworkControllerTests(ResetDatabase database) : IClass
         Assert.Empty(model.WebhookSecret!);
         Assert.False(controller.ModelState.IsValid);
         var error = Assert.Single(controller.ModelState[string.Empty]!.Errors);
-        Assert.Contains(confirmed ? "reconciliation" : "Confirm loss", error.ErrorMessage);
+        Assert.Contains(confirmed ? "unresolved Flow attempts" : "Confirm loss", error.ErrorMessage);
         Assert.Empty(controller.TempData);
         await using var db = database.Stores.CreateContext();
         var fresh = (await db.Stores.FindAsync(store.Id))!;

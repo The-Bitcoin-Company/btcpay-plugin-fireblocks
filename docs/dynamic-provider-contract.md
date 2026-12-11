@@ -84,6 +84,12 @@ but the read must pass all settlement checks.
 | Risk (guide) | `unknown`, `cleared`, `blocked` |
 | Risk (additional OpenAPI members) | `pending`, `review` |
 
+### Reset and abandoned checkouts
+
+Rechecked the [lifecycle](https://www.dynamic.xyz/docs/flow/lifecycle-walkthrough.md) and [expiry/cancellation](https://www.dynamic.xyz/docs/flow/expiry-and-cancellation.md) references for the reset follow-up. Neither defines an API execution state `abandoned`. Do not infer a terminal state from that Console label: use the authenticated server read bound to the attempt's environment, Flow ID, mode, invoice/attempt memo, original settlement configuration and destination. Documented `expired` means expiry before payment was sent; `broadcasted`/`source_detected` no longer expire and can continue settling. Only exact terminal `expired`/`cancelled`/`failed` with settlement `none` and no source transaction, exchange transaction, settlement object/hash/amount, or prior local settlement reservation can release an ordinary reset blocker. Contradictory/unknown states remain unresolved. No provider cancellation mutation is added.
+
+The wire model retains presence of `txHash`, `exchangeTransactionId`, `settledAmount` and settlement evidence as a boolean for this decision; the settings page displays safe evidence summaries, not payer capabilities or raw provider errors. [Reset recovery](../README.md#fireblocks-flow-configuration) can explicitly retire aged unresolved attempts to manual accounting without claiming no money moved. Dynamic explicitly warns that late deposits after terminal expiry/cancellation may still reach the destination without being recorded by the flow or notifying a webhook. Automatic terminal reconciliation cannot rule out such later deposits. No credentialed tenant read was available to establish which authenticated API state the operator's particular Console “abandoned” items have; that mapping remains an operator/provider verification item, not an invented state alias.
+
 The broader OpenAPI vocabulary is not silently treated as success. Local accounting requires exact,
 case-sensitive `executionState == source_confirmed`, `settlementState == completed`, and
 `riskState == cleared`. All missing, differently cased, ambiguous, or new states fail closed.

@@ -12,6 +12,9 @@ public sealed class DynamicFlowResponse
     public string? SettlementState { get; init; }
     public string? RiskState { get; init; }
     public string? SettlementTxHash { get; init; }
+    public string? TxHash { get; init; }
+    public string? ExchangeTransactionId { get; init; }
+    public string? SettledAmount { get; init; }
     public string? ToChainName { get; init; }
     public FlowMemo? Memo { get; init; }
     public FlowSettlementConfig? SettlementConfig { get; init; }
@@ -25,6 +28,8 @@ public sealed class DynamicFlowResponse
         EnvironmentId = environmentId,
         Mode = Mode,
         Status = ExecutionState,
+        PaymentEvidenceReported = !string.IsNullOrEmpty(TxHash) || !string.IsNullOrEmpty(ExchangeTransactionId) ||
+            !string.IsNullOrEmpty(SettlementTxHash) || SettledAmount is not (null or "0") || Settlement is not null,
         Memo = Memo,
         SettlementConfig = SettlementConfig,
         DestinationConfig = DestinationConfig,

@@ -7,7 +7,10 @@ public enum FlowAttemptState
     Uncertain = 2,
     Failed = 3,
     Settled = 4,
-    Cancelled = 5
+    Cancelled = 5,
+    // Explicitly unresolved: operator erased setup after the reset grace period.
+    // Never automatically poll/credit with credentials from a later setup.
+    ManualReconciliationRequired = 6
 }
 
 public sealed class FlowPaymentAttempt

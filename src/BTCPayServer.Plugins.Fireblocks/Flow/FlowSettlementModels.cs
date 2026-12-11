@@ -26,6 +26,9 @@ public sealed class FlowSnapshot
     [JsonPropertyName("destinationConfig")]
     public FlowDestinationConfig? DestinationConfig { get; init; }
 
+    // Funding fields from the authenticated read, never a browser notification.
+    public bool PaymentEvidenceReported { get; init; }
+
     [JsonPropertyName("execution")]
     public FlowExecutionStatus? Execution { get; init; }
 

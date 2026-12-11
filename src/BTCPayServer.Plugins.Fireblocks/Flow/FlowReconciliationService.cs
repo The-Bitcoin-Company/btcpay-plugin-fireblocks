@@ -15,13 +15,17 @@ public sealed class FlowReconciliationService(
     IFlowApiClient client,
     IFlowPaymentRecorder paymentRecorder,
     TimeProvider timeProvider,
-    ILogger<FlowReconciliationService> logger) : IFlowReconciliationService
+    ILogger<FlowReconciliationService> logger,
+    IFireblocksStoreGuard? storeGuard = null) : IFlowReconciliationService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _attemptLocks = new(StringComparer.Ordinal);
 
     public async Task ReconcileAsync(string storeId, string flowId, CancellationToken cancellationToken = default)
     {
+        // Admission precedes the attempt semaphore. Reset may borrow its exclusive
+        // UI lease while polling holds compatible shared leases on other stores.
+        await using var lease = storeGuard is null ? null : await storeGuard.LockAsync(storeId, cancellationToken);
         var attempt = await repository.GetByFlowIdAsync(storeId, flowId, cancellationToken);
         if (attempt is null || attempt.State != FlowAttemptState.Created)
             return;
@@ -103,22 +107,21 @@ public sealed class FlowReconciliationService(
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
             return;
         }
-        if (string.Equals(snapshot.Status, "cancelled", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(snapshot.Status, "canceled", StringComparison.OrdinalIgnoreCase))
+        if (snapshot.Status is "cancelled" or "expired" or "failed" &&
+            snapshot.Execution?.Status == snapshot.Status && snapshot.Settlement?.Status == "none" &&
+            !HasPaymentEvidence(snapshot) && OriginalConfigurationMatches(attempt, snapshot))
         {
-            attempt.State = FlowAttemptState.Cancelled;
-            attempt.Error = "Flow is cancelled; no settlement is accounted.";
+            attempt.State = snapshot.Status == "failed" ? FlowAttemptState.Failed : FlowAttemptState.Cancelled;
+            attempt.Error = "Provider confirmed terminal execution without reported payment or settlement. Late deposits still require manual accounting.";
             await repository.UpdateReconciliationTerminalAsync(attempt, cancellationToken);
-            // If a reservation won the race, terminal transition is declined but
-            // the outstanding attempt must still rotate through polling fairly.
+            // A prior reservation still prevents a terminal transition.
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
             return;
         }
-        if (string.Equals(snapshot.Status, "failed", StringComparison.OrdinalIgnoreCase))
+        if (snapshot.Status is "cancelled" or "failed" or "abandoned" ||
+            snapshot.Status == "expired" && snapshot.Execution?.Status != "source_confirmed")
         {
-            attempt.State = FlowAttemptState.Failed;
-            attempt.Error = "Flow failed; no settlement is accounted.";
-            await repository.UpdateReconciliationTerminalAsync(attempt, cancellationToken);
+            attempt.Error = PaymentDiagnostic(snapshot);
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
             return;
         }
@@ -126,7 +129,7 @@ public sealed class FlowReconciliationService(
         var (evidence, error) = ValidateSettlement(attempt, snapshot, config);
         if (error is not null || evidence is null)
         {
-            attempt.Error = error;
+            attempt.Error = PaymentDiagnostic(snapshot) + " " + error;
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
             return;
         }
@@ -230,6 +233,27 @@ public sealed class FlowReconciliationService(
             settlement.Destination!,
             settlement.CompletedAt), null);
     }
+
+    private static bool HasPaymentEvidence(FlowSnapshot snapshot) => snapshot.PaymentEvidenceReported ||
+        snapshot.Execution?.Status is "broadcasted" or "source_detected" or "source_confirmed" ||
+        snapshot.Settlement?.TransactionId is not null || snapshot.Settlement?.AmountAtomic is not null ||
+        snapshot.Settlement?.Amount is not null || snapshot.Settlement?.CompletedAt is not null;
+
+    private static string PaymentDiagnostic(FlowSnapshot snapshot)
+    {
+        // Only allow known vocabulary into UI diagnostics; never echo provider text.
+        var execution = snapshot.Execution?.Status is "initiated" or "source_attached" or "quoted" or "signing" or
+            "broadcasted" or "source_detected" or "source_confirmed" or "cancelled" or "expired" or "failed"
+            ? snapshot.Execution.Status : "unknown";
+        var settlement = snapshot.Settlement?.Status is "none" or "settling" or "routing" or "bridging" or "swapping" or "completed" or "failed"
+            ? snapshot.Settlement.Status : "unknown";
+        return $"Provider evidence: execution {execution}; settlement {settlement}; payment evidence reported: {(HasPaymentEvidence(snapshot) ? "yes" : "not established")}. Still unresolved; reconcile or review the guarded reset override.";
+    }
+
+    private static bool OriginalConfigurationMatches(FlowPaymentAttempt attempt, FlowSnapshot snapshot) =>
+        TryReadCreationRequest(attempt, out var request) && FlowPaymentRequestFactory.TryGetProfile(request, out _) &&
+        SettlementConfigEquals(request.SettlementConfig, snapshot.SettlementConfig) &&
+        DestinationConfigEquals(request.DestinationConfig, snapshot.DestinationConfig);
 
     private static bool TryReadCreationRequest(FlowPaymentAttempt attempt, out FlowPaymentLinkRequest request)
     {

@@ -5,6 +5,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Controllers;
 
 public sealed class FireblocksStoreConfigViewModel
 {
+    public FireblocksResetStatus ResetStatus { get; set; } = FireblocksResetStatus.Empty;
     public bool Enabled { get; set; } = true;
     public bool IsConfigured { get; set; }
     public bool SavedTestnet { get; set; }
