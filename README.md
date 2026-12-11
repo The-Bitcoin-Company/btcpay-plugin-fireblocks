@@ -377,7 +377,7 @@ Authenticated webhook receipts are in `"Fireblocks".fireblocks_webhook_events` (
 `event_type`, `flow_id`, `received_at`, `payload`). Treat payloads as provider-sensitive operational data.
 BTCPay payment details contain the corresponding transaction/asset evidence. Application logs emit only
 store/invoice/Flow correlation and generic retry diagnostics, not provider response bodies or credentials.
-No UI currently exposes these plugin tables; use database access and normal BTCPay invoice/payment views.
+The Fireblocks settings UI exposes only the selected store's unresolved reset blockers, local invoice/attempt IDs, states and safe evidence summaries. Use database access for complete attempt diagnostics and webhook receipts, together with normal BTCPay invoice/payment views. Attempts retained as `ManualReconciliationRequired` after an explicit reset remain unresolved history; they are not paid, failed, or eligible for automatic reconciliation using a later setup.
 
 The unit matrix and disposable live exercise cover the integration contract, but a happy-path fake is not
 proof of production readiness. Before real funds, verify the deployed Dynamic payload/read schemas,
