@@ -39,6 +39,7 @@ examples or schema-derived examples, **not captured live responses**:
 | `settlement.json` | Flow webhooks' completed Solana example; placeholder transaction retained |
 | `risk.json` | Constructed from documented envelope and risk transition; synthetic IDs |
 | `flow-read.json` | Constructed from OpenAPI `Flow`/`FlowSettlementData` and API guide; synthetic memo, destination, transaction IDs; deliberately different USD valuation to prove it is not credited |
+| `flow-read-base-sepolia.json` | Schema-derived Base Sepolia completed-read fixture with synthetic identities, recipient and transaction; **not** an observed staging capture and not proof of the reported mapping failure |
 
 None contains a usable credential or proof of a real payment. Documentation-backed fixtures do not
 establish that a particular enabled tenant deploys precisely this schema. Capture sanitized,
@@ -104,7 +105,7 @@ UI payment-method filtering is not an API enforcement boundary.
 
 ## Settlement evidence → accounting
 
-`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model.
+`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model. Delivered-profile rejection names each failing field (chain family, chain ID, token address, symbol, decimals, recipient) and distinguishes missing from mismatched evidence without echoing raw values. See the [staging diagnostic follow-up](base-sepolia.md#delivered-payment-diagnostic-follow-up): the actual completed $2/$3 staging reads have not been supplied here, so no field-mapping correction or successful staging accounting is claimed. Keep the existing attempts/configuration intact for normal polling recovery after the mismatch is verified and fixed.
 
 | Authoritative field | Validation/accounting use |
 | - | - |

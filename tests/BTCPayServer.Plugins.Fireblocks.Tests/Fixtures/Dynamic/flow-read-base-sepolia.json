@@ -1,0 +1,23 @@
+{
+  "id": "fixture-base-sepolia-flow",
+  "mode": "payment",
+  "amount": "2.00",
+  "currency": "USD",
+  "executionState": "source_confirmed",
+  "settlementState": "completed",
+  "riskState": "cleared",
+  "memo": {"invoiceId": "fixture-invoice", "paymentAttemptId": "fixture-attempt"},
+  "settlementConfig": {"strategy": "preferred_order", "settlements": [{"chainName": "EVM", "chainId": "84532", "tokenAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "symbol": "USDC", "tokenDecimals": 6}]},
+  "destinationConfig": {"destinations": [{"chainName": "EVM", "type": "address", "identifier": "0x1111111111111111111111111111111111111111"}]},
+  "disableSwaps": true,
+  "toChainName": "EVM",
+  "settlementTxHash": "fixture-settlement-transaction",
+  "settlement": {
+    "toChainId": "84532",
+    "toToken": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+    "toAddress": "0x1111111111111111111111111111111111111111",
+    "amount": "2000000",
+    "toTokenInfo": {"symbol": "USDC", "decimals": 6},
+    "completedAt": "2026-12-11T12:00:00Z"
+  }
+}

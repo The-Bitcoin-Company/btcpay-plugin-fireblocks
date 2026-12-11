@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using BTCPayServer.Data;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
@@ -129,6 +132,136 @@ public class FlowReconciliationServiceTests
         Assert.Equal(25m, payment.Evidence.TokenAmount);
         Assert.Equal("25000000", payment.Evidence.AmountAtomic);
         Assert.Equal("sanitized-settlement-signature", payment.Evidence.TransactionId);
+    }
+
+    public static IEnumerable<object[]> DeliveredFields()
+    {
+        foreach (var testnet in new[] { false, true })
+        foreach (var field in new[] { "chain family", "chain ID", "token address", "symbol", "decimals", "recipient" })
+        foreach (var kind in new[] { "absent", "null", "mismatch" })
+            yield return [testnet, field, kind];
+    }
+
+    [Theory]
+    [MemberData(nameof(DeliveredFields))]
+    public async Task WireProfileMismatchNamesTheFieldWithoutEchoingProviderValues(bool testnet, string field, string kind)
+    {
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempt = await SeedAttempt(factory, testnet: testnet);
+        var wire = ProfileRead(attempt, testnet);
+        var (parent, name) = field switch
+        {
+            "chain family" => (wire.AsObject(), "toChainName"),
+            "chain ID" => (wire["settlement"]!.AsObject(), "toChainId"),
+            "token address" => (wire["settlement"]!.AsObject(), "toToken"),
+            "symbol" => (wire["settlement"]!["toTokenInfo"]!.AsObject(), "symbol"),
+            "decimals" => (wire["settlement"]!["toTokenInfo"]!.AsObject(), "decimals"),
+            _ => (wire["settlement"]!.AsObject(), "toAddress")
+        };
+        const string untrusted = "do-not-echo/payer-link?token=untrusted-value";
+        if (kind == "absent") parent.Remove(name);
+        else if (kind == "null") parent[name] = null;
+        else parent[name] = field == "decimals" ? JsonValue.Create(18) : JsonValue.Create(untrusted);
+        var recorder = new FakePaymentRecorder();
+        var service = WireService(factory, () => wire, recorder);
+
+        await service.ReconcileOutstandingAsync();
+
+        Assert.Empty(recorder.Payments);
+        var persisted = (await new FlowPaymentAttemptRepository(factory).GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
+        Assert.Equal(FlowAttemptState.Created, persisted.State);
+        Assert.Null(persisted.SettlementTransactionId);
+        Assert.Null(persisted.SettlementAmount);
+        Assert.Contains($"{field} ({(kind == "mismatch" ? "mismatch" : "missing")})", persisted.Error);
+        Assert.DoesNotContain(untrusted, persisted.Error);
+        Assert.DoesNotContain(TestData.Config().ApiCredential, persisted.Error);
+        Assert.DoesNotContain(TestData.Config().WebhookSecret, persisted.Error);
+        Assert.True(persisted.Error!.Length <= 512);
+    }
+
+    [Fact]
+    public async Task AllMissingDeliveredFieldsFitTheStoredDiagnosticWithoutRawPayload()
+    {
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempt = await SeedAttempt(factory, testnet: true);
+        var wire = ProfileRead(attempt, true);
+        wire.AsObject().Remove("toChainName");
+        wire["settlement"] = new JsonObject();
+        var recorder = new FakePaymentRecorder();
+        await WireService(factory, () => wire, recorder).ReconcileOutstandingAsync();
+        var persisted = (await new FlowPaymentAttemptRepository(factory).GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
+        foreach (var field in new[] { "chain family", "chain ID", "token address", "symbol", "decimals", "recipient" })
+            Assert.Contains($"{field} (missing)", persisted.Error);
+        Assert.True(persisted.Error!.Length <= 512);
+        Assert.Empty(recorder.Payments);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task PreviouslyRejectedUnreservedAttemptCanRecoverThroughPollingExactlyOnce(int usd)
+    {
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempt = Attempt("existing-attempt-1", "existing-flow", testnet: true);
+        attempt.RequestedUsd = usd;
+        var original = JsonNode.Parse(attempt.CreationRequest)!;
+        original["amount"] = usd.ToString(CultureInfo.InvariantCulture);
+        attempt.CreationRequest = original.ToJsonString();
+        attempt.Error = "Settlement asset, network, token, precision, or destination does not match the original profile.";
+        var repository = new FlowPaymentAttemptRepository(factory);
+        await repository.AddAsync(attempt);
+        var wire = ProfileRead(attempt, true);
+        wire["settlement"]!["amount"] = (usd * 1_000_000).ToString(CultureInfo.InvariantCulture);
+        var recorder = new FakePaymentRecorder();
+
+        await WireService(factory, () => wire, recorder).ReconcileOutstandingAsync();
+        await WireService(factory, () => wire, recorder).ReconcileOutstandingAsync();
+        await WireService(factory, () => wire, recorder).ReconcileAsync(attempt.StoreId, attempt.FlowId!);
+
+        var payment = Assert.Single(recorder.Payments);
+        Assert.Equal((decimal)usd, payment.Evidence.TokenAmount);
+        Assert.Equal(attempt.Id, payment.Attempt.Id);
+        var saved = Assert.Single(await repository.ListAsync(attempt.StoreId, attempt.InvoiceId));
+        Assert.Equal(FlowAttemptState.Settled, saved.State);
+        Assert.Equal(attempt.CreationRequest, saved.CreationRequest);
+        Assert.Equal(attempt.AttemptNumber, saved.AttemptNumber);
+        Assert.Null(saved.Error);
+        Assert.Equal((decimal)usd, saved.SettlementAmount);
+    }
+
+    private static JsonNode ProfileRead(FlowPaymentAttempt attempt, bool testnet)
+    {
+        // Schema-derived fixtures only; neither is a captured staging response.
+        var wire = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Dynamic",
+            testnet ? "flow-read-base-sepolia.json" : "flow-read.json")))!;
+        var request = JsonSerializer.Deserialize<FlowPaymentLinkRequest>(attempt.CreationRequest)!;
+        wire["id"] = attempt.FlowId;
+        wire["amount"] = request.Amount;
+        wire["memo"]!["invoiceId"] = attempt.InvoiceId;
+        wire["memo"]!["paymentAttemptId"] = attempt.Id;
+        wire["settlementConfig"] = JsonSerializer.SerializeToNode(request.SettlementConfig);
+        wire["destinationConfig"] = JsonSerializer.SerializeToNode(request.DestinationConfig);
+        wire["settlement"]!["toAddress"] = request.DestinationConfig.Destinations[0].Identifier;
+        return wire;
+    }
+
+    private static FlowReconciliationService WireService(TestDbContextFactory factory, Func<JsonNode> wire, FakePaymentRecorder recorder) =>
+        new(new FlowPaymentAttemptRepository(factory), new FakeConfigurations(TestData.Config()),
+            new FlowApiClient(new HttpClient(new WireReadHandler(wire))), recorder,
+            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance);
+
+    private sealed class WireReadHandler(Func<JsonNode> wire) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Contains("/server/", request.RequestUri!.AbsolutePath);
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(wire().ToJsonString()) });
+        }
     }
 
     [Theory]

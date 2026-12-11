@@ -208,13 +208,27 @@ public sealed class FlowReconciliationService(
 
         var settlement = snapshot.Settlement!;
         var expectedDestination = request.DestinationConfig.Destinations[0];
-        if (!FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.Destination, expectedDestination.Identifier) ||
-            !string.Equals(settlement.ChainName, profile.ChainName, StringComparison.Ordinal) ||
-            !string.Equals(settlement.ChainId, profile.ChainId, StringComparison.Ordinal) ||
-            !string.Equals(settlement.Symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal) ||
-            !FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.TokenAddress, profile.TokenAddress) ||
-            settlement.TokenDecimals != FireblocksStoreConfig.UsdcDecimals)
-            return (null, "Settlement asset, network, token, precision, or destination does not match the original profile.");
+        // Static field names/statuses only. Provider strings may contain secrets or
+        // payer capabilities, so never echo expected/actual values in diagnostics.
+        var mismatches = new List<string>();
+        void Check(string field, bool present, bool matches)
+        {
+            if (!matches) mismatches.Add($"{field} ({(present ? "mismatch" : "missing")})");
+        }
+        Check("chain family", !string.IsNullOrEmpty(settlement.ChainName),
+            string.Equals(settlement.ChainName, profile.ChainName, StringComparison.Ordinal));
+        Check("chain ID", !string.IsNullOrEmpty(settlement.ChainId),
+            string.Equals(settlement.ChainId, profile.ChainId, StringComparison.Ordinal));
+        Check("token address", !string.IsNullOrEmpty(settlement.TokenAddress),
+            FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.TokenAddress, profile.TokenAddress));
+        Check("symbol", !string.IsNullOrEmpty(settlement.Symbol),
+            string.Equals(settlement.Symbol, FireblocksStoreConfig.UsdcSymbol, StringComparison.Ordinal));
+        Check("decimals", settlement.TokenDecimals.HasValue,
+            settlement.TokenDecimals == FireblocksStoreConfig.UsdcDecimals);
+        Check("recipient", !string.IsNullOrEmpty(settlement.Destination),
+            FireblocksStoreConfig.AddressEquals(profile.ChainName, settlement.Destination, expectedDestination.Identifier));
+        if (mismatches.Count != 0)
+            return (null, $"Settlement profile mismatch: {string.Join(", ", mismatches)}.");
         if (settlement.TransactionId is not { Length: > 0 and <= 128 } transactionId ||
             transactionId.Any(char.IsControl))
             return (null, "Completed settlement has no usable transaction evidence.");
