@@ -273,9 +273,12 @@ assert (
     )
     == "1"
 )
-assert sql(
-    f"""SELECT "Currency" || ':' || "Amount"::text FROM "Payments" WHERE "InvoiceDataId"={quoted(invoice_id)}"""
-).startswith("USD:2")
+assert (
+    sql(
+        f"""SELECT count(*) FROM "Payments" WHERE "InvoiceDataId"={quoted(invoice_id)} AND "Currency"='USD' AND "Amount"=2.00"""
+    )
+    == "1"
+)
 assert (
     sql(
         f"""SELECT settlement_amount_atomic FROM "Fireblocks".fireblocks_payment_attempts WHERE invoice_id={quoted(invoice_id)}"""
@@ -356,6 +359,18 @@ assert (
         f"""SELECT count(*) FROM "Fireblocks".fireblocks_payment_attempts WHERE invoice_id={quoted(invoice_id)}"""
     )
     == "1"
+)
+assert (
+    sql(
+        f"""SELECT count(*) FROM "Payments" WHERE "InvoiceDataId"={quoted(invoice_id)} AND "Currency"='USD' AND "Amount"=2.00"""
+    )
+    == "1"
+)
+assert (
+    sql(
+        f"""SELECT settlement_amount_atomic FROM "Fireblocks".fireblocks_payment_attempts WHERE invoice_id={quoted(invoice_id)}"""
+    )
+    == "2004137"
 )
 print(
     "PASS: normal scheduled polling, without a webhook, recovered one existing unreserved USD attempt and settled its real host invoice exactly once; no replacement attempt or repayment."
