@@ -18,6 +18,11 @@ public static class FireblocksServiceCollectionExtensions
     {
         services.AddPluginDbContext<FireblocksDbContext>();
         services.TryAddSingleton<IStoreConfigurationWriter, StoreConfigurationWriter>();
+        services.AddHttpContextAccessor();
+        services.TryAddSingleton<IFireblocksStoreGuard, FireblocksStoreGuard>();
+        services.AddTransient<FireblocksStoreMutationFilter>();
+        services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
+            options.Filters.AddService<FireblocksStoreMutationFilter>());
         services.AddHttpClient(FlowHttpClient, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;

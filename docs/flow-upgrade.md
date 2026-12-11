@@ -1,5 +1,7 @@
 # Address-only Flow: setup and upgrade
 
+The design below records the #30 cleanup. Version 0.1.3 adds the opt-in [Base Sepolia design and confirmed reset](base-sepolia.md); mainnet remains the default. Ordinary upgrades still preserve legacy data. Only an explicitly confirmed network reset clears legacy configuration after verifying transfers are reconciled, retaining transaction records as history.
+
 ## Minimal-safe design
 
 This standalone cleanup implements [#30](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/30); there is no wider wallet or network feature. It supersedes Core/vault setup from [#14](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/14), collection vaults [#15](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/15), and sweeps [#16](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/16), [#17](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/17), [#18](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/18). Inspected cumulative baseline: `ee91351`, including destination-edit preservation in `2aafffe` and `089843b`, and the earlier Core/sweep design and configuration.

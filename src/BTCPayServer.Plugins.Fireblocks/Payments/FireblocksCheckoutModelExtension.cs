@@ -19,6 +19,7 @@ public sealed class FireblocksCheckoutModelExtension(TimeProvider? timeProvider 
             return;
 
         context.Model.CheckoutBodyComponentName = CheckoutBodyComponentName;
+        context.Model.AdditionalData["fireblocksTestMode"] = new JValue(details.UseBaseSepoliaTestnet);
         context.Model.AdditionalData["fireblocksPaymentAttemptId"] = new JValue(details.AttemptId);
         var now = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
         var effectiveExpiresAt = details.ProviderExpiresAt is long providerExpiry && providerExpiry < details.ExpiresAt

@@ -101,6 +101,41 @@ public class FlowConfigurationTests
         Assert.Equal(posted.SolanaDestinationAddress, Destination(created));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UiNetworkEditAndCancelLeaveConfiguredSetupIntact(bool initial)
+    {
+        var handler = new FireblocksPaymentMethodHandler(null!);
+        var config = TestData.Config();
+        config.UseBaseSepoliaTestnet = initial;
+        if (initial) config.SolanaDestinationAddress = "0x1111111111111111111111111111111111111111";
+        var store = new StoreData { Id = "store" };
+        store.SetPaymentMethodConfig(handler.PaymentMethodId, config.ToStorageToken(handler.Serializer));
+        var original = store.GetPaymentMethodConfig(handler.PaymentMethodId)!.ToString();
+        var http = new DefaultHttpContext();
+        http.SetStoreData(store);
+        var writer = new Writer();
+        var controller = new UIFireblocksController(writer, handler, new ConfigurationBuilder().Build())
+        {
+            ControllerContext = new ControllerContext { HttpContext = http, RouteData = new() }
+        };
+        var model = new FireblocksStoreConfigViewModel
+        {
+            Enabled = true, UseBaseSepoliaTestnet = !initial, EnvironmentId = config.EnvironmentId,
+            ApiEndpoint = config.ApiEndpoint, HostedPaymentBaseUrl = config.HostedPaymentBaseUrl,
+            SolanaDestinationAddress = initial ? Address : "0x1111111111111111111111111111111111111111"
+        };
+        Assert.IsType<ViewResult>(await controller.Configure(model));
+        Assert.False(controller.ModelState.IsValid);
+        Assert.Equal(0, writer.Writes);
+        Assert.Equal(original, store.GetPaymentMethodConfig(handler.PaymentMethodId)!.ToString());
+        // Cancel navigates to this read-only GET, which shows only the saved network.
+        var cancelled = Assert.IsType<ViewResult>(await controller.Configure());
+        Assert.Equal(initial, Assert.IsType<FireblocksStoreConfigViewModel>(cancelled.Model).UseBaseSepoliaTestnet);
+        Assert.Equal(original, store.GetPaymentMethodConfig(handler.PaymentMethodId)!.ToString());
+    }
+
     [Fact]
     public void RuntimeContainsNoCoreVaultOrSweepTypesOrRoutes()
     {

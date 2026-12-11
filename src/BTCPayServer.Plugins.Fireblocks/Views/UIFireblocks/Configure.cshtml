@@ -5,14 +5,29 @@
 }
 
 <h2 class="mb-4">Fireblocks Flow</h2>
+<partial name="_StatusMessage" />
+<div asp-validation-summary="ModelOnly" class="text-danger" role="alert"></div>
 <p class="text-muted mb-4">
-    Create hosted Dynamic Flow payment links for USD invoices. Settlement is fixed to USDC on Solana mainnet.
-    Supply an ordinary Solana settlement address; no Core API credentials or collection vault are required.
+    Create hosted Dynamic Flow payment links for USD invoices. Select one fixed network per store; use a separate staging store or instance for test funds.
+    Supply an ordinary receiving address; no server wallet, Core API credentials or collection vault are required.
     Invoices are credited only after authenticated notification or periodic reconciliation confirms completed settlement and acceptable risk.
 </p>
 
 <form method="post" asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
-    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+    <div class="form-check form-switch mb-3">
+        <input asp-for="UseBaseSepoliaTestnet" class="form-check-input" />
+        <label asp-for="UseBaseSepoliaTestnet" class="form-check-label">Use Base Sepolia testnet</label>
+        <span asp-validation-for="UseBaseSepoliaTestnet" class="text-danger"></span>
+        <div class="form-text">Choose at setup. On a configured store, changing this switch and saving cannot change the network; use the confirmed reset below. Previewing or cancelling never changes saved settings.</div>
+    </div>
+    <p id="fireblocks-test-guidance" hidden="@(!Model.UseBaseSepoliaTestnet)" class="alert alert-warning">Selected TEST MODE — EVM / Base Sepolia (84532), Circle test USDC (6 decimals), same-token checkout only (swaps disabled).
+        Enter your EVM receiving address (0x + 40 hex digits). Pay a staging invoice from a payer wallet holding Base Sepolia test USDC
+        (<code>0x036CbD53842c5426634e7929541eC2318f3dCF7e</code>) and Base Sepolia ETH for gas. Never use mainnet funds. No server wallet is needed.</p>
+    <p id="fireblocks-live-guidance" hidden="@(Model.UseBaseSepoliaTestnet)" class="alert alert-info">Selected LIVE MODE — Solana mainnet USDC. Enter your ordinary base58 Solana receiving address and verify ownership and network yourself.</p>
+    <p class="form-text">Ask Dynamic to enable Flow and hosted payment links for your environment. Use a server token with <code>flow.write</code> and Flow read access.
+        Register the hosted page's origin (normally <code>https://pay.dynamicauth.com</code>) in the environment's allowed CORS origins.</p>
+    <label class="form-label" for="store-webhook-url">Store webhook URL (select and copy)</label>
+    <input id="store-webhook-url" class="form-control mb-3" readonly value="@($"{Context.Request.Scheme}://{Context.Request.Host}{Context.Request.PathBase}/stores/{Context.Request.RouteValues["storeId"]}/fireblocks/webhook")" />
     <div class="form-check form-switch mb-4">
         <input asp-for="Enabled" class="form-check-input" />
         <label asp-for="Enabled" class="form-check-label">Enable Fireblocks Flow at checkout</label>
@@ -39,7 +54,7 @@
         <label asp-for="WebhookSecret" class="form-label" data-required="@(!Model.HasWebhookSecret)"></label>
         <input asp-for="WebhookSecret" type="password" class="form-control" autocomplete="new-password"
                placeholder="@(Model.HasWebhookSecret ? "Leave blank to keep the saved secret" : "Dynamic webhook signing secret")" />
-        <div class="form-text">Configure Dynamic to POST flow.execution.updated, flow.settlement.updated, and flow.risk.updated to <code>/stores/&lt;store-id&gt;/fireblocks/webhook</code>. The secret is never returned to browsers or API responses.</div>
+        <div class="form-text">Subscribe to flow.execution.updated, flow.settlement.updated, and flow.risk.updated at the copyable store webhook URL above; enter the matching Dynamic webhook signing secret here. The secret is never returned to browsers or API responses.</div>
         <span asp-validation-for="WebhookSecret" class="text-danger"></span>
     </div>
     <div class="form-group">
@@ -57,7 +72,7 @@
     <div class="form-group">
         <label asp-for="SolanaDestinationAddress" class="form-label" data-required></label>
         <input asp-for="SolanaDestinationAddress" class="form-control" autocomplete="off" />
-        <div class="form-text">One base58 Solana address. Verify mainnet ownership yourself; addresses do not identify their network. The USDC mint and Solana mainnet chain identifiers are fixed by the plugin.</div>
+        <div class="form-text">Use a base58 Solana address for live mode or a 0x EVM address for Base Sepolia. Verify ownership yourself; addresses do not identify their network. Chain, USDC contract and precision are fixed by the selected mode.</div>
         <span asp-validation-for="SolanaDestinationAddress" class="text-danger"></span>
     </div>
     <div class="form-group">
@@ -67,4 +82,77 @@
         <span asp-validation-for="PaymentExpiryMinutes" class="text-danger"></span>
     </div>
     <button type="submit" class="btn btn-primary mt-4">Save settings</button>
+    <a asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]" class="btn btn-secondary mt-4">Cancel</a>
 </form>
+@if (Model.IsConfigured)
+{
+    <hr />
+    <h3>Reset Fireblocks setup and change network</h3>
+    <p>Saved network: @(Model.SavedTestnet ? "Base Sepolia testnet" : "Solana mainnet"). The reset button below changes to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet"), regardless of the preview switch or unsaved address above. You enter the new address after a successful reset.</p>
+    <p class="text-danger">This disables checkout and clears all local Fireblocks credentials, addresses, signer and sweep settings.
+        You lose local signing access: keep your recovery package and passphrase before proceeding. No funds are moved and no provider wallets are deleted.
+        Invoice, payment and transaction history and unrelated settings remain. Outstanding Flow attempts or legacy transfers in this store block reset.
+        Invoice expiry alone does not prove that no funds moved. An ordinary reset first checks known Flow IDs with the provider.
+        Provider-confirmed terminal expiry without payment or settlement releases the blocker; a Console “abandoned” label alone does not.
+        There is no saved profile to switch back to. Stop all older plugin instances before upgrading.</p>
+    @if (Model.ResetStatus.LegacyBlocker is { } legacyBlocker)
+    {
+        <p class="alert alert-danger">@legacyBlocker Reconcile the outgoing transfer or legacy provisioning operation before reset; Reset anyway cannot bypass it.</p>
+    }
+    @if (Model.ResetStatus.Attempts.Count != 0)
+    {
+        <h4>Unresolved attempts in this store</h4>
+        <table class="table" id="fireblocks-reset-blockers">
+            <thead><tr><th>Invoice / local attempt</th><th>State and evidence</th><th>Next action</th></tr></thead>
+            <tbody>
+            @foreach (var blocker in Model.ResetStatus.Attempts)
+            {
+                <tr>
+                    <td><a href="@Url.Content($"~/invoices/{blocker.InvoiceId}")">@blocker.InvoiceId</a><br /><code>@blocker.AttemptId</code></td>
+                    <td>@blocker.State<br />@blocker.Evidence</td>
+                    <td>@if (blocker.CanOverride) { <span>Review Reset anyway below, or reconcile with the provider.</span> }
+                        else if (blocker.OverrideAvailableAt is { } eligibleAt) { <span>Reconcile, or wait until @eligibleAt.ToString("u") and reload.</span> }
+                        else { <span>Expire this invoice locally, wait one hour, then reload. Missing or non-expired invoices cannot be overridden.</span> }</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+    <form method="post" asp-action="ResetNetwork" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
+        <input type="hidden" name="useBaseSepoliaTestnet" value="@((!Model.SavedTestnet).ToString().ToLowerInvariant())" />
+        <div class="form-check mb-3">
+            <input id="confirm-reset" name="confirmed" type="checkbox" value="true" required class="form-check-input" />
+            <label for="confirm-reset" class="form-check-label">I confirm the reset, loss of local signing access, and that I have the recovery package and passphrase.</label>
+        </div>
+        <button type="submit" class="btn btn-danger">Reset Fireblocks setup and change network to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet")</button>
+        <a asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]" class="btn btn-secondary">Cancel</a>
+    </form>
+    @if (Model.ResetStatus.CanOverride)
+    {
+        <h4 class="mt-4">Reset anyway — retain unresolved history</h4>
+        <p class="alert alert-danger">Some payments may have been sent or may still settle. This erases the credentials needed for automatic reconciliation.
+            Affected attempts remain explicitly unresolved and require manual accounting; they are not marked failed or paid.
+            Retain your recovery package and passphrase. No funds are moved. Late deposits can arrive without provider notifications even after terminal expiry.</p>
+        <form method="post" asp-action="ResetNetwork" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
+            <input type="hidden" name="useBaseSepoliaTestnet" value="@((!Model.SavedTestnet).ToString().ToLowerInvariant())" />
+            <input type="hidden" name="resetAnyway" value="true" />
+            <input type="hidden" name="expectedAttempts" value="@Model.ResetStatus.Confirmation" />
+            <div class="form-check"><input id="force-confirm-reset" name="confirmed" type="checkbox" value="true" required class="form-check-input" />
+                <label for="force-confirm-reset">I confirm loss of local signing access and possession of the recovery package and passphrase.</label></div>
+            <div class="form-check"><input id="manual-accounting" name="acceptManualAccounting" type="checkbox" value="true" required class="form-check-input" />
+                <label for="manual-accounting">I reviewed every listed invoice and accept that erasing credentials stops automatic reconciliation and may require manual accounting of funds sent or still settling.</label></div>
+            <button type="submit" class="btn btn-danger mt-3">Reset anyway to @(Model.SavedTestnet ? "Solana mainnet" : "Base Sepolia testnet")</button>
+        </form>
+    }
+}
+<script>
+    (() => {
+        const toggle = document.getElementById('UseBaseSepoliaTestnet');
+        const updateGuidance = () => {
+            document.getElementById('fireblocks-test-guidance').hidden = !toggle.checked;
+            document.getElementById('fireblocks-live-guidance').hidden = toggle.checked;
+        };
+        toggle.addEventListener('change', updateGuidance);
+        updateGuidance();
+    })();
+</script>

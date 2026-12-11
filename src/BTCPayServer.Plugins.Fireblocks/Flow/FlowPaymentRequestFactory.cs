@@ -4,6 +4,23 @@ namespace BTCPayServer.Plugins.Fireblocks.Flow;
 
 public static class FlowPaymentRequestFactory
 {
+    public static bool TryGetProfile(FlowPaymentLinkRequest request, out FireblocksStoreConfig profile)
+    {
+        var settlement = request.SettlementConfig?.Settlements;
+        profile = new FireblocksStoreConfig
+        {
+            UseBaseSepoliaTestnet = settlement is [{ ChainName: "EVM", ChainId: FireblocksStoreConfig.BaseSepoliaChainId }]
+        };
+        return settlement is [{ } token] && token.ChainName == profile.ChainName &&
+            token.ChainId == profile.ChainId && FireblocksStoreConfig.AddressEquals(profile.ChainName, token.TokenAddress, profile.TokenAddress) &&
+            token.Symbol == FireblocksStoreConfig.UsdcSymbol && token.TokenDecimals == FireblocksStoreConfig.UsdcDecimals &&
+            (!profile.UseBaseSepoliaTestnet || request.DisableSwaps == true) &&
+            request.DestinationConfig?.Destinations is [{ } destination] &&
+            destination.ChainName == profile.ChainName && destination.Type == "address" &&
+            (profile.UseBaseSepoliaTestnet ? FireblocksStoreConfig.IsValidEvmAddress(destination.Identifier) :
+                FireblocksStoreConfig.IsValidSolanaAddress(destination.Identifier));
+    }
+
     public static FlowPaymentLinkRequest Create(
         FireblocksStoreConfig config,
         string invoiceId,
@@ -18,6 +35,7 @@ public static class FlowPaymentRequestFactory
 
         return new FlowPaymentLinkRequest
         {
+            DisableSwaps = config.UseBaseSepoliaTestnet ? true : null,
             Amount = FireblocksStoreConfig.FormatUsd(requestedUsd),
             Currency = "USD",
             SettlementConfig = new FlowSettlementConfig
@@ -27,10 +45,10 @@ public static class FlowPaymentRequestFactory
                 [
                     new FlowSettlement
                     {
-                        ChainName = FireblocksStoreConfig.SolanaChainName,
-                        ChainId = FireblocksStoreConfig.SolanaChainId,
+                        ChainName = config.ChainName,
+                        ChainId = config.ChainId,
                         Symbol = FireblocksStoreConfig.UsdcSymbol,
-                        TokenAddress = FireblocksStoreConfig.UsdcMint,
+                        TokenAddress = config.TokenAddress,
                         TokenDecimals = FireblocksStoreConfig.UsdcDecimals
                     }
                 ]
@@ -41,7 +59,7 @@ public static class FlowPaymentRequestFactory
                 [
                     new FlowDestination
                     {
-                        ChainName = FireblocksStoreConfig.SolanaChainName,
+                        ChainName = config.ChainName,
                         Type = "address",
                         Identifier = config.SolanaDestinationAddress
                     }

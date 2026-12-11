@@ -97,7 +97,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         var persisted = await context.PaymentAttempts.SingleAsync(a => a.Id == attempt.Id, cancellationToken);
         // This method belongs to link creation. Never let a delayed creator or
         // diagnostic caller regress a reconciled terminal state.
-        if (persisted.State is FlowAttemptState.Failed or FlowAttemptState.Settled or FlowAttemptState.Cancelled)
+        if (persisted.State is FlowAttemptState.Failed or FlowAttemptState.Settled or FlowAttemptState.Cancelled or FlowAttemptState.ManualReconciliationRequired)
             return;
         persisted.State = attempt.State;
         persisted.FlowId = attempt.FlowId;
@@ -128,7 +128,8 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await context.PaymentAttempts
             .Where(a => a.Id == attempt.Id && a.State == FlowAttemptState.Created &&
-                a.SettlementTransactionId == null)
+                a.SettlementTransactionId == null && a.SettlementAmountAtomic == null &&
+                a.SettlementAmount == null && a.SettlementCompletedAt == null)
             .ExecuteUpdateAsync(update => update
                 .SetProperty(a => a.State, attempt.State)
                 .SetProperty(a => a.LastReconciledAt, attempt.LastReconciledAt)
