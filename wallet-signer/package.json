@@ -1,0 +1,12 @@
+{
+  "name": "btcpay-fireblocks-wallet-signer",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": { "test": "node --test signer.test.mjs" },
+  "dependencies": {
+    "@dynamic-labs-wallet/node": "1.1.97",
+    "@dynamic-labs-wallet/node-svm": "1.1.97",
+    "bs58": "6.0.0"
+  }
+}
