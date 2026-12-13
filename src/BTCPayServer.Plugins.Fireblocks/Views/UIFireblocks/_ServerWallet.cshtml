@@ -1,0 +1,99 @@
+@using BTCPayServer.Plugins.Fireblocks.Controllers
+@model FireblocksStoreConfigViewModel
+@{
+    var storeId = Context.Request.RouteValues["storeId"]?.ToString() ?? string.Empty;
+    var wallet = Model.Wallet!;
+}
+<hr />
+<section aria-labelledby="server-wallet-heading">
+    <h3 id="server-wallet-heading">Solana server wallet <small class="text-muted">(optional)</small></h3>
+    @if (TempData[UIFireblocksWalletController.StatusKey(storeId, error: true)] is string error)
+    {
+        <p class="alert alert-danger" role="alert">@error</p>
+    }
+    @if (TempData[UIFireblocksWalletController.StatusKey(storeId, error: false)] is string success)
+    {
+        <p class="alert alert-success" role="status">@success</p>
+    }
+    @if (Model.SavedTestnet)
+    {
+        <p>Server wallets are only available on the Solana profile. Base Sepolia only needs a public EVM receiving address.</p>
+    }
+    else if (wallet.HasLocalSetup)
+    {
+        @if (wallet.Address is { } address)
+        {
+            <label for="active-wallet-address" class="form-label">Active wallet address</label>
+            <div class="input-group mb-2">
+                <input id="active-wallet-address" value="@address" readonly class="form-control" />
+                <button id="copy-wallet-address" type="button" class="btn btn-secondary">Copy address</button>
+            </div>
+            <button id="use-wallet-address" type="button" class="btn btn-secondary mb-2" hidden="@Model.UseBaseSepoliaTestnet">Use as Flow settlement address</button>
+            <p class="form-text">Using this button fills the receiving address above. Review it and select <strong>Save settings</strong> to change checkout. Other Solana stores can paste the public address without gaining signing access.</p>
+        }
+        else
+        {
+            <p class="alert alert-warning">Local signing state is unreadable. Clear it and restore from your recovery package to regain access.</p>
+        }
+        <p class="text-warning">This and other stores may still route funds to this address. Clearing does not redirect checkout, delete a wallet, move any funds, or invalidate your backup. Keep the recovery file and passphrase separately.</p>
+        <form method="post" asp-controller="UIFireblocksWallet" asp-action="Clear" asp-route-storeId="@storeId">
+            <input type="hidden" name="bindingId" value="@wallet.BindingId" />
+            <div class="form-check mb-2">
+                <input id="confirm-wallet-clear" name="confirmed" type="checkbox" value="true" required class="form-check-input" />
+                <label for="confirm-wallet-clear" class="form-check-label">I confirm that this store should lose local signing access.</label>
+            </div>
+            <button type="submit" class="btn btn-danger">Clear local setup</button>
+        </form>
+    }
+    else if (!wallet.SignerInstalled)
+    {
+        <p>The optional Dynamic wallet signer is not installed on this BTCPay host. Ask the server administrator to install it if needed. Ordinary Flow checkout does not require it.</p>
+    }
+    else
+    {
+        <p>An ordinary receiving address still works without a signer. In the Dynamic Console, enable multiple embedded wallets per chain for the wallet environment and create a dedicated wallet API token. Grant only the provider permissions required to create, look up and sign with server wallets; restore needs lookup and signing, not creation. If your tenant cannot restrict the token that narrowly, use an isolated wallet environment. Never reuse the Flow token or webhook secret.</p>
+        <p>Keep the downloaded recovery file and a strong passphrase safe and separate. Dynamic can create the wallet before the download completes; if delivery fails, generating again may create another wallet. Fireblocks Flow never selected the abandoned address for payment.</p>
+        <details class="mb-3">
+            <summary>Generate recovery package</summary>
+            <form method="post" asp-controller="UIFireblocksWallet" asp-action="Generate" asp-route-storeId="@storeId">
+                <input type="hidden" name="setupId" value="@Model.SetupId" />
+                <div class="form-group">
+                    <label class="form-label" for="generate-wallet-environment">Dynamic wallet environment ID (UUID)</label>
+                    <input class="form-control" id="generate-wallet-environment" name="walletEnvironment" autocomplete="off" required />
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="generate-wallet-token">Dedicated wallet API token</label>
+                    <input class="form-control" id="generate-wallet-token" name="walletToken" type="password" autocomplete="new-password" maxlength="4096" required />
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="generate-wallet-passphrase">Recovery passphrase (16–256 characters)</label>
+                    <input class="form-control" id="generate-wallet-passphrase" name="recoveryPassphrase" type="password" autocomplete="new-password" minlength="16" maxlength="256" required />
+                </div>
+                <button type="submit" class="btn btn-primary">Create wallet and download encrypted package</button>
+            </form>
+        </details>
+        <details>
+            <summary>Activate or restore wallet</summary>
+            <form method="post" enctype="multipart/form-data" asp-controller="UIFireblocksWallet" asp-action="Activate" asp-route-storeId="@storeId">
+                <input type="hidden" name="setupId" value="@Model.SetupId" />
+                <div class="form-group">
+                    <label class="form-label" for="restore-wallet-package">Recovery package</label>
+                    <input class="form-control" id="restore-wallet-package" name="recoveryPackage" type="file" accept=".fbw,application/octet-stream" required />
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="restore-wallet-environment">Expected Dynamic wallet environment ID (UUID)</label>
+                    <input class="form-control" id="restore-wallet-environment" name="walletEnvironment" autocomplete="off" required />
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="restore-wallet-token">Authorized wallet API token</label>
+                    <input class="form-control" id="restore-wallet-token" name="walletToken" type="password" autocomplete="new-password" maxlength="4096" required />
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="restore-wallet-passphrase">Recovery passphrase</label>
+                    <input class="form-control" id="restore-wallet-passphrase" name="recoveryPassphrase" type="password" autocomplete="new-password" minlength="16" maxlength="256" required />
+                </div>
+                <button type="submit" class="btn btn-primary">Verify and activate wallet</button>
+            </form>
+        </details>
+    }
+</section>

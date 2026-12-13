@@ -84,7 +84,11 @@
     <button type="submit" class="btn btn-primary mt-4">Save settings</button>
     <a asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]" class="btn btn-secondary mt-4">Cancel</a>
 </form>
-@if (Model.IsConfigured)
+@if (Model.Wallet is not null)
+{
+    <partial name="/Views/UIFireblocks/_ServerWallet.cshtml" model="Model" />
+}
+@if (Model.IsConfigured || Model.Wallet?.HasLocalSetup == true)
 {
     <hr />
     <h3>Reset Fireblocks setup and change network</h3>
@@ -148,11 +152,25 @@
 <script>
     (() => {
         const toggle = document.getElementById('UseBaseSepoliaTestnet');
+        const address = document.getElementById('active-wallet-address');
+        const useAddress = document.getElementById('use-wallet-address');
         const updateGuidance = () => {
             document.getElementById('fireblocks-test-guidance').hidden = !toggle.checked;
             document.getElementById('fireblocks-live-guidance').hidden = toggle.checked;
+            if (useAddress) useAddress.hidden = toggle.checked;
         };
         toggle.addEventListener('change', updateGuidance);
+        document.getElementById('copy-wallet-address')?.addEventListener('click', async () => {
+            address.select();
+            // Selection still allows manual copying if clipboard access is denied.
+            try { await navigator.clipboard.writeText(address.value); } catch { }
+        });
+        useAddress?.addEventListener('click', () => {
+            if (toggle.checked) return;
+            const destination = document.getElementById('SolanaDestinationAddress');
+            destination.value = address.value;
+            destination.focus();
+        });
         updateGuidance();
     })();
 </script>

@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
+using BTCPayServer.Plugins.Fireblocks.Wallets;
 
 namespace BTCPayServer.Plugins.Fireblocks.Controllers;
 
@@ -10,6 +11,8 @@ public sealed class FireblocksStoreConfigViewModel
     public bool IsConfigured { get; set; }
     public bool SavedTestnet { get; set; }
     public bool UseBaseSepoliaTestnet { get; set; }
+    public string SetupId { get; set; } = string.Empty;
+    public StoreWalletStatus? Wallet { get; set; }
 
     [Display(Name = "Dynamic environment ID")]
     public string EnvironmentId { get; set; } = string.Empty;
