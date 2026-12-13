@@ -6,7 +6,9 @@ This is a documentation-backed contract review, not a production acceptance resu
 provider calls, source attachment, quote, signing, broadcast, payment, or transfer were performed.
 Issue #10's settlement implementation is present via merged PR #12.
 
-Authoritative sources (Dynamic-maintained, retrieved 2026-11-04):
+Authoritative sources (Dynamic-maintained; initial contract retrieved 2026-11-04, testnet/API guide rechecked for 0.1.3):
+
+- [Supported chains / testnets](https://www.dynamic.xyz/docs/flow/supported-chains#testnets): EVM Base Sepolia `84532`, Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`; API guide documents top-level `disableSwaps: true` for same-token checkout. See the [staging design and pending human release gate](base-sepolia.md).
 
 - [API guide](https://www.dynamic.xyz/docs/flow/api.md): base URL, authentication, paths,
   creation/read envelopes, amount units, server-only fields and Solana chain identity.
@@ -37,6 +39,8 @@ examples or schema-derived examples, **not captured live responses**:
 | `settlement.json` | Flow webhooks' completed Solana example; placeholder transaction retained |
 | `risk.json` | Constructed from documented envelope and risk transition; synthetic IDs |
 | `flow-read.json` | Constructed from OpenAPI `Flow`/`FlowSettlementData` and API guide; synthetic memo, destination, transaction IDs; deliberately different USD valuation to prove it is not credited |
+| `flow-read-base-sepolia.json` | Schema-derived Base Sepolia completed-read/quote fixture with synthetic identities, recipient and transaction; **not** an observed staging capture |
+| `reported-base-sepolia-usd-shape.json` | Reconstructed from the review's missing normalized metadata and event amount `2004137` / estimate `1.9999996962529072`, plus public server schema; quote target, identities and receipt are synthetic assumptions for tests, **not a captured authenticated tenant GET** |
 
 None contains a usable credential or proof of a real payment. Documentation-backed fixtures do not
 establish that a particular enabled tenant deploys precisely this schema. Capture sanitized,
@@ -46,7 +50,7 @@ non-payment responses and signed test deliveries with provider-approved access b
 
 - Base: `https://app.dynamic.xyz/api/v0`. Environment is a path parameter, not a separate sandbox
   hostname. No alternate regional or staging base has been verified. The API guide documents Base
-  Sepolia as the supported testnet, not Solana devnet; this plugin remains Solana mainnet-only.
+  Sepolia as the supported testnet, not Solana devnet. Version 0.1.3 retains live Solana mainnet as the default and adds an explicit fixed Base Sepolia opt-in. The [canonical configuration reference](../README.md#fireblocks-flow-configuration) defines activation and reset; there is no separate testnet endpoint or server-wallet prerequisite.
 - Create: `POST /server/{environmentId}/payment-links`, JSON body. Amount is a decimal USD string;
   settlement/destination configuration, memo, `expiresIn` (seconds), and `baseUrl` match the existing
   request factory. Mode is implicitly `payment`, not a request field. Response is `{flow, paymentUrl}`.
@@ -82,6 +86,12 @@ but the read must pass all settlement checks.
 | Risk (guide) | `unknown`, `cleared`, `blocked` |
 | Risk (additional OpenAPI members) | `pending`, `review` |
 
+### Reset and abandoned checkouts
+
+Rechecked the [lifecycle](https://www.dynamic.xyz/docs/flow/lifecycle-walkthrough.md) and [expiry/cancellation](https://www.dynamic.xyz/docs/flow/expiry-and-cancellation.md) references for the reset follow-up. Neither defines an API execution state `abandoned`. Do not infer a terminal state from that Console label: use the authenticated server read bound to the attempt's environment, Flow ID, mode, invoice/attempt memo, original settlement configuration and destination. Documented `expired` means expiry before payment was sent; `broadcasted`/`source_detected` no longer expire and can continue settling. Only exact terminal `expired`/`cancelled`/`failed` with settlement `none` and no source transaction, exchange transaction, settlement object/hash/amount, or prior local settlement reservation can release an ordinary reset blocker. Contradictory/unknown states remain unresolved. No provider cancellation mutation is added.
+
+The wire model retains presence of `txHash`, `exchangeTransactionId`, `settledAmount` and settlement evidence as a boolean for this decision; the settings page displays safe evidence summaries, not payer capabilities or raw provider errors. [Reset recovery](../README.md#fireblocks-flow-configuration) can explicitly retire aged unresolved attempts to manual accounting without claiming no money moved. Dynamic explicitly warns that late deposits after terminal expiry/cancellation may still reach the destination without being recorded by the flow or notifying a webhook. Automatic terminal reconciliation cannot rule out such later deposits. No credentialed tenant read was available to establish which authenticated API state the operator's particular Console “abandoned” items have; that mapping remains an operator/provider verification item, not an invented state alias.
+
 The broader OpenAPI vocabulary is not silently treated as success. Local accounting requires exact,
 case-sensitive `executionState == source_confirmed`, `settlementState == completed`, and
 `riskState == cleared`. All missing, differently cased, ambiguous, or new states fail closed.
@@ -96,38 +106,36 @@ UI payment-method filtering is not an API enforcement boundary.
 
 ## Settlement evidence → accounting
 
-`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model.
+`DynamicFlowResponse` is the v0 wire model; `FlowSnapshot` is an internal normalization model. Delivered-profile rejection names each failing field (chain family, chain ID, token address, symbol, decimals, recipient) and distinguishes missing from mismatched evidence without echoing raw values. See the [current optional-metadata/USD correction](base-sepolia.md#optional-metadata-and-usd-quote-accounting-correction). The actual completed staging server GET has not been supplied here; the reported normalized missing metadata plus authoritative optional-field contract justify the narrowly bound derivation, but reconstructed fixtures are not real tenant captures or verified staging accounting. Keep existing attempts/configuration intact for normal polling recovery and verify their server amount/quote and final invoice state after deployment.
 
 | Authoritative field | Validation/accounting use |
 | - | - |
 | Authenticated environment path + `id` | Immutable attempt environment/Flow binding; the documented read does not contain `environmentId` |
 | `mode`, `memo.invoiceId`, `memo.paymentAttemptId` | Require payment mode and exact stored invoice/attempt correlation |
-| `settlementConfig`, `destinationConfig` | Compare with immutable creation JSON; exactly one USDC/Solana destination |
+| `settlementConfig`, `destinationConfig` | Compare with immutable creation JSON; exactly one USDC destination on the attempt's original fixed profile |
 | `settlementState` + `executionState` + `riskState` | Require completed / source_confirmed / cleared before reservation |
 | `settlement.amount` | **Integer smallest units**, not decimal USDC. Normalize `25000000` → `25` USDC exactly with six decimals; retain atomic string |
-| `settlement.toToken`, `settlement.toTokenInfo.symbol/decimals` | Exact USDC mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, `USDC`, six decimals |
-| `toChainName`, `settlement.toChainId` | Require `SOL` / `101`; never infer delivery network from the payer's source |
+| `settlement.toToken`, `settlement.toTokenInfo.symbol/decimals` | Original profile token: live mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` or Base Sepolia contract `0x036CbD53842c5426634e7929541eC2318f3dCF7e`; `USDC`, six decimals |
+| `toChainName`, `settlement.toChainId` | Require original profile `SOL` / `101` (live) or `EVM` / `84532` (test); never infer delivery network from the payer's source |
 | `settlement.toAddress` | Exact original merchant destination, not a quote or browser-supplied value |
 | `settlementTxHash` | Delivery transaction identity reserved/idempotently recorded; **never `txHash`**, which identifies source funding |
 | `settlement.completedAt` | Optional provider completion timestamp; existing receipt-time fallback remains distinct |
 | `settlement.amountUsd`, requested `amount`, `quote.toAmount` | Not settlement token evidence; never substitute for absent delivered amount |
 
-Amount, token metadata, and settlement hash can be absent even for a completed flow. This plugin
-fails closed when required evidence is missing: it has **no on-chain verification fallback**. A new
-unknown execution or risk state also cannot credit funds. Reservation, exact amount checks, BTCPay
-payment insertion, restart recovery, and the fixed 1:1 USDC/USD accounting policy remain unchanged.
+Amount, token metadata, and settlement hash can be absent even for a completed flow. Missing delivered amount or transaction still fails closed: there is **no on-chain verification fallback**. Only for exact delivered EVM/84532/canonical Circle test-USDC can absent symbol/decimals be derived as USDC/6; provided contradictions still fail. Unknown execution or risk states cannot credit funds. Reservation, BTCPay payment insertion, restart recovery and fixed 1:1 USDC/USD accounting remain unchanged for live Solana. Base Sepolia USD requests instead use the authenticated immutable USD amount and version-matched quote, never numeric token/USD equality or an estimated USD value. Payment rows credit original USD while details/reservations preserve actual USDC and `CreditedUsd`; the invoice prompt and immutable attempt must still belong to the same profile.
 
 Dynamic describes `completed` as delivered and ready for fulfillment. The inspected documentation
-does **not** specify a Solana commitment level, minimum confirmation count, fork/reorg guarantee, or
-finalized slot. `confirmations` on the flow is not documented as destination finality. Do not present
+does **not** specify an independently verified destination finality guarantee. For live Solana, it does not specify a commitment level, minimum confirmation count, fork/reorg guarantee, or finalized slot. `confirmations` on the flow is not documented as destination finality. Do not present
 this integration as independently verifying Solana `finalized` commitment. Obtain a written provider
 finality guarantee or separately approve an RPC verification design before real-value acceptance.
 
-The fake under/overpayment exercises remain defensive accounting tests, not claims that Dynamic
+The live-profile HTTP fake under/overpayment exercises remain defensive accounting tests, not claims that Dynamic
 payment mode accepts short payments: the guide says short `payment` flows do not settle, whereas
-`deposit` mode can settle short. No deposit mode support is added here.
+`deposit` mode can settle short. No deposit mode support is added here. Base Sepolia USD completion now additionally binds the server's immutable amount/currency and current quote version; actual delivered atomic tokens must meet its positive `toAmount`. Quote asset labels can be absent because there is exactly one fixed configured and independently verified delivered asset; supplied chain/token/metadata contradictions are rejected. Missing/stale quote or true underdelivery remains unaccounted. Requested USD is credited in USD, separately from delivered USDC; no `amountUsd` estimate is parsed for credit.
 
-## Remaining provider questions / acceptance prerequisites
+## Remaining provider questions / real-value acceptance prerequisites
+
+These questions do not block implementation, review or delivery of the non-release Base Sepolia staging package. Before tagging/publishing 0.1.3 the operator must complete the [hosted same-token testnet payment gate](base-sepolia.md#install-and-operator-owned-release-gate); production acceptance additionally requires the evidence below.
 
 1. Confirm deployed tenant schema against the documented v0/OpenAPI differences above; obtain a
    non-payment hosted-link response and authenticated initiated-flow read with a scoped test token.

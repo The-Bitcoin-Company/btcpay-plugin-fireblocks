@@ -1,0 +1,53 @@
+{
+  "id": "reported-shape-flow",
+  "mode": "payment",
+  "amount": "2.00",
+  "currency": "USD",
+  "executionState": "source_confirmed",
+  "settlementState": "completed",
+  "riskState": "cleared",
+  "memo": {
+    "invoiceId": "reported-shape-invoice",
+    "paymentAttemptId": "reported-shape-attempt"
+  },
+  "settlementConfig": {
+    "strategy": "preferred_order",
+    "settlements": [
+      {
+        "chainName": "EVM",
+        "chainId": "84532",
+        "tokenAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "symbol": "USDC",
+        "tokenDecimals": 6
+      }
+    ]
+  },
+  "destinationConfig": {
+    "destinations": [
+      {
+        "chainName": "EVM",
+        "type": "address",
+        "identifier": "0x1111111111111111111111111111111111111111"
+      }
+    ]
+  },
+  "disableSwaps": true,
+  "quoteVersion": 1,
+  "quote": {
+    "version": 1,
+    "toAmount": "2004137",
+    "toChainName": "EVM",
+    "toChainId": "84532",
+    "toToken": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+  },
+  "toChainName": "EVM",
+  "settlementTxHash": "reported-shape-settlement-transaction",
+  "settlement": {
+    "toChainId": "84532",
+    "toToken": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+    "toAddress": "0x1111111111111111111111111111111111111111",
+    "amount": "2004137",
+    "completedAt": "2026-12-11T12:00:00Z",
+    "amountUsd": "1.9999996962529072"
+  }
+}

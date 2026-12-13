@@ -4,6 +4,10 @@ namespace BTCPayServer.Plugins.Fireblocks.Flow;
 
 public sealed class FlowPaymentLinkRequest
 {
+    [JsonPropertyName("disableSwaps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DisableSwaps { get; init; }
+
     [JsonPropertyName("amount")]
     public required string Amount { get; init; }
 

@@ -26,15 +26,18 @@ public class FireblocksCheckoutModelExtensionTests
         Assert.Equal(pathBase + "/Resources/fireblocks.svg", request.GetRelativePathOrAbsolute(extension.Image));
     }
 
-    [Fact]
-    public void CheckoutExposesOnlyHostedLinkAndDoesNotChangeInvoiceState()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckoutExposesOnlyHostedLinkAndDoesNotChangeInvoiceState(bool testnet)
     {
-        var (context, details) = CreateContext();
+        var (context, details) = CreateContext(testnet);
 
         new FireblocksCheckoutModelExtension(new FakeTimeProvider(Now)).ModifyCheckoutModel(context);
 
         var model = context.Model;
         Assert.Equal(FireblocksCheckoutModelExtension.CheckoutBodyComponentName, model.CheckoutBodyComponentName);
+        Assert.Equal(testnet, model.AdditionalData["fireblocksTestMode"]?.Value<bool>());
         Assert.Equal(details.PaymentUrl, model.Address);
         Assert.Equal(details.PaymentUrl, model.InvoiceBitcoinUrl);
         Assert.Equal(details.PaymentUrl, model.AdditionalData["fireblocksPaymentUrl"]?.Value<string>());
@@ -82,11 +85,12 @@ public class FireblocksCheckoutModelExtensionTests
         Assert.Equal(InvoiceStatus.New, context.InvoiceEntity.Status);
     }
 
-    private static (CheckoutModelContext Context, FireblocksPaymentPromptDetails Details) CreateContext()
+    private static (CheckoutModelContext Context, FireblocksPaymentPromptDetails Details) CreateContext(bool testnet = false)
     {
         var handler = new FireblocksPaymentMethodHandler(null!);
         var details = new FireblocksPaymentPromptDetails
         {
+            UseBaseSepoliaTestnet = testnet,
             AttemptId = "attempt",
             FlowId = "flow",
             PaymentUrl = "https://pay.dynamic.test/?flow=abc",
