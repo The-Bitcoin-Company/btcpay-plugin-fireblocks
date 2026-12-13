@@ -8,7 +8,7 @@ and Solana finality guarantees remain unverified; this is not real-value accepta
 
 ## Address-only Flow setup and upgrades
 
-Flow needs an ordinary receiving address, a Dynamic environment/token and webhook secret — not Core API credentials or vault provisioning. Solana mainnet USDC is the unchanged default; the opt-in [Base Sepolia staging mode](docs/base-sepolia.md) uses test funds only. Follow the [configuration reference](#fireblocks-flow-configuration). Existing settlement addresses are preserved, including addresses previously copied from vaults. Core setup, vault activation and all vault sweeps have been removed, not replaced.
+Flow needs an ordinary receiving address, a Dynamic environment/token and webhook secret — not Core API credentials or vault provisioning. Solana mainnet USDC is the unchanged default; the opt-in [Base Sepolia staging mode](docs/base-sepolia.md) uses test funds only. Follow the [configuration reference](#fireblocks-flow-configuration). Existing settlement addresses are preserved, including addresses previously copied from vaults. Core setup, vault activation and all vault sweeps have been removed. The [optional Solana server wallet](#optional-solana-server-wallet) adds recovery and signing verification, not spending.
 
 Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
@@ -110,7 +110,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.403** and **BTCPay v2.4.7** source pin as CI.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.3` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.4` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -185,7 +185,7 @@ back up any existing settings first. The file is ignored by the host checkout. F
 source checkout, set `DEBUG_PLUGINS` to the same absolute DLL path in that checkout's development settings.
 Rebuild after changes and restart BTCPay (or use a breakpoint in `Plugin.Execute` in your debugger).
 
-Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.3` in the startup logs and the entry
+Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.4` in the startup logs and the entry
 in **Server Settings → Plugins**. Configure the store through **Plugins → Fireblocks Flow**.
 Delete the generated `appsettings.dev.json` (or remove its `DEBUG_PLUGINS` entry) to unregister.
 Stop development dependencies with `docker compose down` from `BTCPayServer.Tests` when finished.
@@ -231,8 +231,7 @@ bit-for-bit reproducibility across different operating systems or dependency fee
 Download `fireblocks-plugin` from a workflow run's **Artifacts** section (including PR builds);
 GitHub wraps the package files in an outer ZIP. Test results are uploaded separately.
 For a release, update the project `<Version>`, `version` in `flake.nix`, and the version assertion
-in `PluginTests.cs` (the plugin reads its version from assembly metadata), merge the reviewed change, then push a
-matching tag (`v0.1.3` only after operator release approval). Mismatched tags fail before building.
+in `PluginTests.cs` (the plugin reads its version from assembly metadata), and the current release documentation. After human approval and merge, push the matching tag (`v0.1.4` for this change). Mismatched tags fail before building.
 Both package checks require the version and the published views and SVG to be present as expected.
 After both the archive and Nix gates pass, the tag workflow creates a GitHub release and attaches the `.btcpay`,
 `.btcpay.json`, and checksums. Rerunning a tag build replaces that release's assets.
@@ -241,15 +240,15 @@ Verify downloads with `sha256sum --check SHA256SUMS`. Install the `.btcpay` file
 BTCPay instance's **Server Settings → Plugins → Upload Plugin** and restart when prompted.
 The metadata and checksums are companion files, not separate plugins. Release packages contain the same payment-link, authenticated webhook, reconciliation, and BTCPay settlement integration.
 
-### 0.1.3 staging build and release acceptance
+### 0.1.4 staging build and release acceptance
 
-Deliver the PR's non-release installable artifact before requiring staging credentials or hosted payment evidence. **Do not tag or publish until the operator confirms the [hosted Base Sepolia same-token payment evidence](docs/base-sepolia.md#install-and-operator-owned-release-gate).**
+Use the non-release installable artifact for testing. **Do not tag or publish until the operator confirms the [disposable Dynamic/Solana devnet recovery exercise](docs/solana-server-wallet.md#operator-devnet-acceptance).** The address-only Flow and Base Sepolia profiles are unchanged.
 
 Verify the top-level Fireblocks fire icon and label align with the neighboring Lightning Address entry (not indented as a child), with existing permissions/link behavior intact.
 
 Use a disposable BTCPay 2.4.7 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
 
-- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.3 and `sha256sum --check SHA256SUMS` passes.
+- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.4 and `sha256sum --check SHA256SUMS` passes.
 - Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
 - Enable fake Flow checkout using the [existing configuration](#fireblocks-flow-configuration). Create a positive USD invoice and select its Fireblocks payment method. Check that the hosted fake link opens and the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
 - Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
@@ -262,7 +261,7 @@ endpoint for `FIREBLOCKS-FLOW`:
 
 Network selection is store-scoped, not instance-global. A Base Sepolia staging store and a Solana mainnet store may coexist on the same BTCPay instance, each with its own API token, signing secret and store webhook URL. Reconciliation resolves credentials from the attempt's owning store and validates its immutable creation profile; it does not change or disable the other store.
 
-- **Use Base Sepolia testnet** (`useBaseSepoliaTestnet`), default **false**, including settings created before 0.1.3. False fixes settlement to Solana mainnet USDC. True fixes EVM / Base Sepolia `84532`, Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, six decimals and `disableSwaps: true`. No freeform chains or contracts. Select at initial setup; ordinary UI/API updates cannot change a configured store's network. Use **Reset Fireblocks setup and change network** with the explicit recovery/signing-loss confirmation. An ordinary reset reconciles known Flow IDs and is denied for genuinely outstanding attempts or unresolved legacy operations. Authenticated, correctly bound terminal execution (`expired`, `cancelled`, or `failed`) with settlement `none` and no funding evidence can release an attempt immediately; a Console “abandoned” label or a local timer cannot. The selected store's blockers, states and known funding/settlement evidence appear on this page. **Reset anyway** is a separate destructive-operation acknowledgement, available only when every affected invoice is actually Expired with its stored deadline at least one hour ago and every attempt is at least one hour old. It requires both recovery/signing-loss and manual-accounting confirmations and the exact displayed attempt list, rechecked server-side under the reset lock. Newer attempts and unresolved outgoing transfers/provisioning cannot be bypassed. Overridden attempts remain `ManualReconciliationRequired`, not failed or paid; erasing credentials stops automatic reconciliation for them. Late deposits may still arrive without provider notifications and need manual accounting. Reset disables checkout, destroys local Fireblocks configuration/secrets and starts blank without a switch-back cache. History and unrelated store settings remain. API deletion of this payment method is denied: disable it instead. The internal `setupId` generation is server-owned, not an operator control. See [staging install/test instructions and the pending human release gate](docs/base-sepolia.md).
+- **Use Base Sepolia testnet** (`useBaseSepoliaTestnet`), default **false**, including settings created before 0.1.3. False fixes settlement to Solana mainnet USDC. True fixes EVM / Base Sepolia `84532`, Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, six decimals and `disableSwaps: true`. No freeform chains or contracts. Select at initial setup; ordinary UI/API updates cannot change a configured store's network. Use **Reset Fireblocks setup and change network** with the explicit recovery/signing-loss confirmation. An ordinary reset reconciles known Flow IDs and is denied for genuinely outstanding attempts or unresolved legacy operations. Authenticated, correctly bound terminal execution (`expired`, `cancelled`, or `failed`) with settlement `none` and no funding evidence can release an attempt immediately; a Console “abandoned” label or a local timer cannot. The selected store's blockers, states and known funding/settlement evidence appear on this page. **Reset anyway** is a separate destructive-operation acknowledgement, available only when every affected invoice is actually Expired with its stored deadline at least one hour ago and every attempt is at least one hour old. It requires both recovery/signing-loss and manual-accounting confirmations and the exact displayed attempt list, rechecked server-side under the reset lock. Newer attempts and unresolved outgoing transfers/provisioning cannot be bypassed. Overridden attempts remain `ManualReconciliationRequired`, not failed or paid; erasing credentials stops automatic reconciliation for them. Late deposits may still arrive without provider notifications and need manual accounting. Reset disables checkout, destroys local Fireblocks configuration/secrets and starts blank without a switch-back cache. History and unrelated store settings remain. API deletion of this payment method is denied: disable it instead. The internal `setupId` generation is server-owned, not an operator control. See [Base Sepolia staging instructions](docs/base-sepolia.md).
 - **Dynamic environment ID** and **Flow API endpoint** (production default:
   `https://app.dynamic.xyz/api/v0`).
 - **Server API token** with `flow.write` permission (covers both payment-link creation and server Flow reads). It is used only by the server-side client for creation and reconciliation. Blank UI
@@ -286,6 +285,23 @@ Network selection is store-scoped, not instance-global. A Base Sepolia staging s
   re-checks the persisted deadline before shortening; this is not an atomic compare-and-swap if an
   operator concurrently edits invoice expiry. Open checkout also hides the link when its effective local/provider deadline
   passes, even if no status update arrives.
+
+### Optional Solana server wallet
+
+**Default: absent.** Ordinary Flow requires no signer, Node runtime or wallet credentials. To opt in on BTCPay 2.4.7, install the plugin as usual and deploy the [optional signer host](docs/solana-server-wallet.md#install-the-optional-signer) (Node 24 and the pinned Dynamic SVM SDK). There are no new environment variables. If the helper is not installed or cannot start, wallet operations fail closed; checkout continues independently. Wallet setup is not offered for Base Sepolia.
+
+In **Plugins → Fireblocks Flow → Solana server wallet**, use the following inputs only for wallet operations:
+
+| Input | Default and use | Validation and lifetime |
+| --- | --- | --- |
+| Dynamic wallet environment ID | Unset. Explicit Dynamic Console environment UUID, independent of the saved Flow environment, including on a fresh install. | Nonzero UUID, canonicalized before use. Must match the authenticated package for restore. The API origin is fixed by the SDK, not by Flow's endpoint field. |
+| Dedicated wallet API token | Unset. Enable multiple embedded wallets per chain in the Dynamic Console and issue a token scoped to the expected environment. Grant only the permissions needed for server wallet creation (Generate) and identity lookup/message signing (Activate or restore); if finer permissions are not available, isolate the wallet environment. Never reuse the Flow token or webhook secret. | Nonblank, printable ASCII, at most 4096 characters; rejected if equal to this store's saved Flow token or webhook secret. Authenticate on each operation. Not stored on Generate or in the file; stored only in the encrypted active signer state until clear/reset. |
+| Recovery passphrase | Unset. Choose a strong, unique passphrase and keep it safely **separate** from the file. | 16–256 characters with non-whitespace content. Used only for recovery-file encryption/decryption, never stored or sent to Dynamic. |
+| Recovery file | Unset. Download on Generate and upload the same file for activation or restore. | Maximum 128 KiB, authenticated format v1 only. Restore verifies wallet identity, environment and an off-chain signing challenge before any write. Existing local owners cannot be replaced implicitly. |
+
+Generate only when you intend to create a wallet remotely. A failed download can leave a remote wallet: retry may create a different wallet, but no address was selected for checkout. Activate or restore takes the original file, passphrase and authorized environment access, not the original database or host encryption keys. After activation, **Use as Flow settlement address** only fills the field; you still have to **Save settings**. Another compatible store can paste the public address without receiving signing access. **Clear local setup** requires confirmation and leaves checkout, history, assets and backups unchanged; detach does not redirect funds. **Reset Fireblocks setup and change network** additionally disables checkout, blanks the profile and erases its signer/token without caching them for switch-back. There are no sweep settings, transaction routes or background spending in this release. See the [security and recovery notes](docs/solana-server-wallet.md).
+
+### Checkout behavior
 
 Only fixed-amount **USD** invoices are supported. Requests use payment mode with `currency: "USD"`;
 the requested USD value is persisted separately from any eventual token settlement amount. Every
