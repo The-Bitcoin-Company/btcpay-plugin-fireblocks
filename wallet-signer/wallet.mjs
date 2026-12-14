@@ -62,6 +62,9 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
     // a lookup hint: a fresh proof against the original backup key is mandatory.
     let mismatch = remote.accountAddress === canonicalAddress || remote.accountAddress === canonicalAddress.toLowerCase() ? 0 : 1;
     for (const [field, bit] of [['walletId', 2], ['chainName', 4], ['thresholdSignatureScheme', 8], ['derivationPath', 16]]) {
+      // The Solana SDK creates SVM metadata; the lookup API documents SOL.
+      // Do not normalize other chains or replace the metadata used for signing.
+      if (field === 'chainName' && walletMetadata.chainName === 'SVM' && remote.chainName === 'SOL') continue;
       if (remote[field] !== walletMetadata[field]) mismatch |= bit;
     }
     if (remote.shareSetId != null && remote.shareSetId !== walletMetadata.shareSetId) mismatch |= 32;

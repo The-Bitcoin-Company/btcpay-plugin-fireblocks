@@ -80,7 +80,7 @@ test('rejects wrong environment, mismatched remote identity and invalid, replaye
 test('lowercase lookup only admits an off-chain proof against the original backup key', async () => {
   const wallet = await create();
   const canonical = metadata.accountAddress;
-  const remote = { ...metadata, accountAddress: canonical.toLowerCase() };
+  const remote = { ...metadata, chainName: 'SOL', accountAddress: canonical.toLowerCase() };
   const lookup = address => { assert.equal(address, canonical); return remote; };
   assert.equal(await proveWallet({ ...signer, fetchWalletMetadata: lookup }, env, wallet, makeShare), true);
   assert.equal(wallet.walletMetadata.accountAddress, canonical);
@@ -89,6 +89,7 @@ test('lowercase lookup only admits an off-chain proof against the original backu
     bs58.encode(sign(null, message, foreign.privateKey)) }, env, wallet, makeShare), { error: 'WALLET_VERIFY' });
   for (const [invalid, mask] of [[{ ...remote, walletId: 'other' }, 2], [{ ...remote, accountAddress: canonical + ' ' }, 1],
     [{ ...remote, accountAddress: canonical.toUpperCase() }, 1], [{ ...remote, shareSetId: 'other' }, 32],
+    [{ ...remote, chainName: null }, 4], [{ ...remote, chainName: 'sol' }, 4], [{ ...remote, chainName: 'EVM' }, 4],
     [{ ...remote, chainName: 'other', derivationPath: null }, 20]]) {
     assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => invalid }, env, wallet, makeShare), { error: `IDENTITY_MASK_${mask}` });
   }
