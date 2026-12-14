@@ -7,7 +7,7 @@ process.stderr.write = () => true;
 try {
   const { DynamicSvmWalletClient } = await import('@dynamic-labs-wallet/node-svm');
   const { Ed25519KeygenResult } = await import('@dynamic-labs-wallet/node');
-  const { createWallet, proveWallet } = await import('./wallet.mjs');
+  const { runWalletOperation } = await import('./wallet.mjs');
   if (Number(process.versions.node.split('.')[0]) !== 24 || typeof Ed25519KeygenResult !== 'function') {
     throw new Error('Unsupported runtime');
   }
@@ -33,11 +33,11 @@ try {
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(environmentId) || typeof token !== 'string' || !token) {
       throw new Error('Invalid request');
     }
-    await client.authenticateApiToken(token);
-    result = operation === 'create' ? await createWallet(client, environmentId) :
-      await proveWallet(client, environmentId, wallet, (pubkey, share) => new Ed25519KeygenResult(pubkey, share));
+    result = await runWalletOperation(client, { operation, environmentId, token, wallet },
+      (pubkey, share) => new Ed25519KeygenResult(pubkey, share));
   }
-  // Flush only this protocol reply. Each invocation has a fresh SDK session.
+  // A complete reply, including a recognized stage failure, exits normally.
+  // Unexpected failures exit nonzero without a protocol reply or raw details.
   reply(JSON.stringify(result), () => process.exit(0));
 } catch {
   process.exitCode = 1;

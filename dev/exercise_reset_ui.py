@@ -210,11 +210,34 @@ if args.wallet:
 
     rejected = upload(inactive, wallet_fields | {"recoveryPassphrase": "fixture wrong passphrase"})
     assert "could not be authenticated" in rejected and "Active wallet address" not in rejected
-    denied_token = "fixture-rejected-wallet-token"
-    rejected = upload(rejected, wallet_fields | {"walletToken": denied_token})
-    assert "signer could not complete the request" in rejected and "Active wallet address" not in rejected
-    assert denied_token not in rejected and "AssertionError" not in rejected
+    rejected_cases = {
+        "fixture-code-WALLET_AUTH": ("WALLET_AUTH", "could not authenticate with Dynamic"),
+        "fixture-code-WALLET_LOOKUP": ("WALLET_LOOKUP", "could not look up the wallet"),
+        "fixture-code-WALLET_IDENTITY": ("WALLET_IDENTITY", "wallet identity could not be matched"),
+        "fixture-code-WALLET_SHARES": ("WALLET_SHARES", "could not reconstruct the recovery shares"),
+        "fixture-code-WALLET_SIGN": ("WALLET_SIGN", "could not sign the challenge"),
+        "fixture-code-WALLET_VERIFY": ("WALLET_VERIFY", "could not verify the returned challenge signature"),
+        "fixture-timeout": ("WALLET_TIMEOUT", "BTCPay stopped waiting"),
+        **dict.fromkeys(("fixture-code-fixture-raw-wallet-output-do-not-leak", "fixture-unexpected-exit",
+                        "fixture-malformed-reply", "fixture-extra-field", "fixture-false-proof"),
+                       ("WALLET_SIGNER", "signer could not complete the request")),
+    }
+    for denied_token, (code, message) in rejected_cases.items():
+        rejected = upload(rejected, wallet_fields | {"walletToken": denied_token})
+        assert f"[{code}]" in rejected and message in rejected, code
+        assert "Active wallet address" not in rejected
+        assert form(rejected, "/fireblocks")["fields"]["SolanaDestinationAddress"] == ""
+        assert form(rejected, "/fireblocks")["fields"]["Enabled"] == "false"
+        assert all(value not in rejected for value in (
+            denied_token, wallet_fields["recoveryPassphrase"], "fixture-raw-wallet-output-do-not-leak",
+            "fixture-only-not-a-real-share", "AssertionError"
+        )), code
     active = upload(rejected, wallet_fields)
+    existing_binding = form(active, "/wallet/clear")["fields"]["bindingId"]
+    duplicate = upload(inactive, wallet_fields | {"walletToken": "fixture-code-WALLET_VERIFY"})
+    assert "already has a local wallet setup" in duplicate and "[WALLET_VERIFY]" not in duplicate
+    assert form(duplicate, "/wallet/clear")["fields"]["bindingId"] == existing_binding
+    print("PASS: six allowlisted stage messages, caller timeout, generic unknown/malformed/failed-exit fallback, redaction and no replacement of active signer.")
     assert "Solana wallet active." in active and "Active wallet address" in active and address in active
     assert "Use as Flow settlement address" in active
     assert form(active, "/fireblocks")["fields"]["SolanaDestinationAddress"] == ""

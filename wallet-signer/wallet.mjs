@@ -33,33 +33,58 @@ export async function createWallet(client, environmentId) {
   return { environmentId, walletMetadata, externalServerKeyShares: externalServerKeyShares.map(encodeShare) };
 }
 
+export async function runWalletOperation(client, { operation, environmentId, token, wallet }, shareFactory) {
+  if (operation !== 'create' && operation !== 'prove') throw new Error('Invalid operation');
+  try { await client.authenticateApiToken(token); }
+  catch { return { error: 'WALLET_AUTH' }; }
+  return operation === 'create' ? createWallet(client, environmentId) : proveWallet(client, environmentId, wallet, shareFactory);
+}
+
 export async function proveWallet(client, environmentId, wallet, shareFactory) {
-  check(wallet.environmentId === environmentId);
-  const { walletMetadata, externalServerKeyShares } = wallet;
-  validateMetadata(walletMetadata);
-  check(Array.isArray(externalServerKeyShares) && externalServerKeyShares.length > 0);
-  const shares = externalServerKeyShares.map(({ pubkey, secretShare }) => {
-    const bytes = Buffer.from(pubkey, 'base64');
-    check(bytes.length === 32 && bytes.toString('base64') === pubkey &&
-      typeof secretShare === 'string' && secretShare.length > 0);
-    return shareFactory(Uint8Array.from(bytes), secretShare);
-  });
+  // Codes describe our operations, never an exception or claim about why the
+  // SDK/provider failed. Even a provider error with its own code is discarded.
+  const { walletMetadata, externalServerKeyShares } = wallet ?? {};
+  try {
+    check(wallet?.environmentId === environmentId);
+    validateMetadata(walletMetadata);
+  } catch { return { error: 'WALLET_IDENTITY' }; }
+
   // The token authenticated the explicitly selected environment. Resolve the
   // address there, but do not replace the original full metadata with the lookup.
-  const remote = await client.fetchWalletMetadata(walletMetadata.accountAddress);
-  for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath']) {
-    check(remote[field] === walletMetadata[field]);
-  }
-  if (remote.shareSetId != null) check(remote.shareSetId === walletMetadata.shareSetId);
+  let remote;
+  try { remote = await client.fetchWalletMetadata(walletMetadata.accountAddress); }
+  catch { return { error: 'WALLET_LOOKUP' }; }
+  try {
+    for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath']) {
+      check(remote[field] === walletMetadata[field]);
+    }
+    if (remote.shareSetId != null) check(remote.shareSetId === walletMetadata.shareSetId);
+  } catch { return { error: 'WALLET_IDENTITY' }; }
+
+  let shares;
+  try {
+    check(Array.isArray(externalServerKeyShares) && externalServerKeyShares.length > 0);
+    shares = externalServerKeyShares.map(({ pubkey, secretShare }) => {
+      const bytes = Buffer.from(pubkey, 'base64');
+      check(bytes.length === 32 && bytes.toString('base64') === pubkey &&
+        typeof secretShare === 'string' && secretShare.length > 0);
+      return shareFactory(Uint8Array.from(bytes), secretShare);
+    });
+  } catch { return { error: 'WALLET_SHARES' }; }
 
   // The start byte cannot be a valid Solana transaction message header. There
   // is no operator-provided message, transaction, RPC or broadcast operation.
   const message = Buffer.concat([offChainDomain, randomBytes(32)]);
-  const signature = bs58.decode(await client.signMessage({ message, walletMetadata, externalServerKeyShares: shares }));
-  const publicKey = createPublicKey({
-    key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bs58.decode(walletMetadata.accountAddress)).toString('base64url') },
-    format: 'jwk'
-  });
-  check(signature.length === 64 && verify(null, message, publicKey, signature));
+  let serializedSignature;
+  try { serializedSignature = await client.signMessage({ message, walletMetadata, externalServerKeyShares: shares }); }
+  catch { return { error: 'WALLET_SIGN' }; }
+  try {
+    const signature = bs58.decode(serializedSignature);
+    const publicKey = createPublicKey({
+      key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bs58.decode(walletMetadata.accountAddress)).toString('base64url') },
+      format: 'jwk'
+    });
+    check(signature.length === 64 && verify(null, message, publicKey, signature));
+  } catch { return { error: 'WALLET_VERIFY' }; }
   return true;
 }

@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import bs58 from 'bs58';
-import { createWallet, proveWallet } from './wallet.mjs';
+import { createWallet, proveWallet, runWalletOperation } from './wallet.mjs';
 
 const env = '00000000-0000-4000-8000-000000000001';
 const pair = generateKeyPairSync('ed25519');
@@ -53,20 +53,61 @@ test('loads the locked SDK/native binding in a fresh process without contacting 
 test('round-trips full metadata and binary shares; proves fresh off-chain Ed25519 control locally', async () => {
   const wire = JSON.stringify(await create());
   assert.ok(!wire.includes('not-exported'));
-  assert.ok(await proveWallet(signer, env, JSON.parse(wire), makeShare));
-  assert.ok(await proveWallet(signer, env, JSON.parse(wire), makeShare));
+  assert.equal(await proveWallet(signer, env, JSON.parse(wire), makeShare), true);
+  assert.equal(await proveWallet(signer, env, JSON.parse(wire), makeShare), true);
   assert.notDeepEqual(messages[0], messages[1]);
 });
 
 test('rejects wrong environment, mismatched remote identity and invalid, replayed or foreign signatures', async () => {
   const wallet = await create();
-  await assert.rejects(proveWallet(signer, `${env}0`, wallet, makeShare));
+  const identityFailure = { error: 'WALLET_IDENTITY' };
+  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), identityFailure);
   for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
-    await assert.rejects(proveWallet({
+    assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => ({ ...metadata, [field]: 'wrong' })
-    }, env, wallet, makeShare));
+    }, env, wallet, makeShare), identityFailure);
   }
-  for (const signature of [Buffer.alloc(64), sign(null, messages[0], pair.privateKey)]) {
-    await assert.rejects(proveWallet({ ...signer, signMessage: () => bs58.encode(signature) }, env, wallet, makeShare));
+  const foreign = generateKeyPairSync('ed25519');
+  const signatures = [
+    () => 'not-base58-0', () => bs58.encode(Buffer.alloc(32)), () => bs58.encode(Buffer.alloc(64)),
+    () => bs58.encode(sign(null, messages[0], pair.privateKey)),
+    ({ message }) => bs58.encode(sign(null, message, foreign.privateKey))
+  ];
+  for (const signMessage of signatures) {
+    assert.deepEqual(await proveWallet({ ...signer, signMessage }, env, wallet, makeShare), { error: 'WALLET_VERIFY' });
   }
+});
+
+test('attributes failures to the attempted stage, not provider error contents', async () => {
+  const wallet = await create();
+  const token = 'fixture-token-not-for-output';
+  const request = { operation: 'prove', environmentId: env, token, wallet };
+  const calls = [];
+  const fail = async () => {
+    throw Object.assign(new Error(`${token} ${share.secretShare}`), { code: 'WALLET_VERIFY', response: wallet });
+  };
+  const client = {
+    authenticateApiToken: async () => { calls.push('auth'); },
+    fetchWalletMetadata: async () => { calls.push('lookup'); return metadata; },
+    signMessage: fail
+  };
+  assert.deepEqual(await runWalletOperation({ ...client, authenticateApiToken: fail }, request, makeShare), { error: 'WALLET_AUTH' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await runWalletOperation({ ...client, fetchWalletMetadata: fail }, request, makeShare), { error: 'WALLET_LOOKUP' });
+  assert.deepEqual(calls, ['auth']);
+  assert.deepEqual(await runWalletOperation(client, request, () => { throw new Error(share.secretShare); }), { error: 'WALLET_SHARES' });
+  assert.deepEqual(calls, ['auth', 'auth', 'lookup']);
+  const malformed = { ...wallet, externalServerKeyShares: [{ pubkey: 'invalid', secretShare: share.secretShare }] };
+  assert.deepEqual(await runWalletOperation(client, { ...request, wallet: malformed }, makeShare), { error: 'WALLET_SHARES' });
+  assert.deepEqual(await runWalletOperation(client, request, makeShare), { error: 'WALLET_SIGN' });
+});
+
+test('unexpected helper input exits without echoing any input or error details', () => {
+  const result = spawnSync(process.execPath, ['--tls-min-v1.3', 'signer.mjs'], {
+    cwd: new URL('.', import.meta.url), encoding: 'utf8', timeout: 10000,
+    input: JSON.stringify({ operation: 'unsupported', environmentId: env, token: 'fixture-secret' })
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
 });

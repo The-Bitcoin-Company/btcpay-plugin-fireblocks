@@ -70,6 +70,12 @@ else:
 PY
 if [[ "${1:-}" == --wallet ]]; then
   python3 "$repo/$exercise" "$root" "$port" --wallet
+  docker logs "$container" > "$root/host.log" 2>&1
+  if grep -Eq 'fixture-raw-wallet-output-do-not-leak|fixture-wallet-token-not-a-credential|fixture passphrase not a credential|fixture-only-not-a-real-share' "$root/host.log"; then
+    echo 'Wallet fixture data leaked into BTCPay logs' >&2
+    exit 1
+  fi
+  echo 'PASS: BTCPay host logs omit fixture credentials, shares and raw signer output.'
 else
   python3 "$repo/$exercise" "$root" "$port"
 fi
