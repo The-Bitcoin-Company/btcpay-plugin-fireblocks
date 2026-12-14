@@ -50,7 +50,7 @@ Install the updated plugin **and** rebuild the optional signer host from the sam
 
 The retry with the operator's existing staging backup is pending and is separate from the devnet release exercise.
 
-For activation diagnostics the BTCPay service log records operation start and a redacted outcome. `IDENTITY_LOCAL_*` stops before lookup. `IDENTITY_<field>_<reason>` means authentication and lookup completed, but that identity comparison failed before signing. `remoteMissing` / `backupMissing` indicate a null or absent value on the named side; `different` reports inequality without disclosing either value. This does not relax any comparison. A timeout does not establish which SDK step completed. Do not collect raw SDK logs or share the recovery file to investigate.
+Dynamic's SVM lookup has been observed returning the lowercase spelling of the original base58 address on SDK 1.1.97. Only exact equality or that specific lowercase spelling allows the activation proof to proceed. Lowercased text is never decoded, saved or used as a receiver. Wallet identity/metadata checks and local Ed25519 verification of a fresh off-chain challenge against the original backup key remain mandatory. Revisit the exception once Dynamic confirms the lookup contract.
 
 ## Operator devnet acceptance
 

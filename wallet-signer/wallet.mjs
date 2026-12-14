@@ -40,50 +40,32 @@ export async function runWalletOperation(client, { operation, environmentId, tok
   return operation === 'create' ? createWallet(client, environmentId) : proveWallet(client, environmentId, wallet, shareFactory);
 }
 
-// Diagnostic only. Do not normalize the signed identity or use this result to authorize.
-function addressMismatch(original, returned) {
-  const expected = Buffer.from(bs58.decode(original)); // already validated
-  const candidates = [];
-  if (typeof returned === 'string' && returned.length <= 66) {
-    try {
-      const bytes = bs58.decode(returned);
-      if (bytes.length === 32 && bs58.encode(bytes) === returned) candidates.push(Buffer.from(bytes));
-    } catch { /* not base58 */ }
-    if (/^(?:0x)?[0-9a-f]{64}$/i.test(returned)) candidates.push(Buffer.from(returned.replace(/^0x/i, ''), 'hex'));
-    for (const encoding of ['base64', 'base64url']) {
-      const bytes = Buffer.from(returned, encoding);
-      const canonical = bytes.toString(encoding).replace(/=+$/, '');
-      if (bytes.length === 32 && (returned === canonical || returned === canonical + '=')) candidates.push(bytes);
-    }
-  }
-  if (!candidates.length) return 'unrecognizedFormat';
-  const matches = candidates.filter(bytes => bytes.equals(expected)).length;
-  return !matches ? 'differentKey' : matches === candidates.length ? 'sameKey' : 'ambiguousEncoding';
-}
-
 export async function proveWallet(client, environmentId, wallet, shareFactory) {
   // Codes describe our operations, never an exception or claim about why the
   // SDK/provider failed. Even a provider error with its own code is discarded.
   const { walletMetadata, externalServerKeyShares } = wallet ?? {};
-  if (wallet?.environmentId !== environmentId) return { error: 'IDENTITY_LOCAL_ENVIRONMENT' };
-  try { validateMetadata(walletMetadata); }
-  catch { return { error: 'IDENTITY_LOCAL_METADATA' }; }
+  let canonicalAddress;
+  try {
+    check(wallet?.environmentId === environmentId);
+    validateMetadata(walletMetadata);
+    canonicalAddress = walletMetadata.accountAddress;
+    check(bs58.encode(bs58.decode(canonicalAddress)) === canonicalAddress);
+  } catch { return { error: 'WALLET_IDENTITY' }; }
 
   // The token authenticated the explicitly selected environment. Resolve the
   // address there, but do not replace the original full metadata with the lookup.
   let remote;
-  try { remote = await client.fetchWalletMetadata(walletMetadata.accountAddress); }
+  try { remote = await client.fetchWalletMetadata(canonicalAddress); }
   catch { return { error: 'WALLET_LOOKUP' }; }
-  if (!remote || typeof remote !== 'object') return { error: 'IDENTITY_REMOTE_METADATA' };
-  for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
-    if (field === 'shareSetId' && remote[field] == null) continue; // Optional in older API responses.
-    if (remote[field] !== walletMetadata[field]) {
-      const reason = remote[field] == null ? 'remoteMissing' : walletMetadata[field] == null ? 'backupMissing' : 'different';
-      if (field === 'accountAddress' && reason === 'different')
-        return { error: `IDENTITY_accountAddress_${addressMismatch(walletMetadata[field], remote[field])}` };
-      return { error: `IDENTITY_${field}_${reason}` };
+  try {
+    // Dynamic's SVM lookup can return the exact address lowercased. This is only
+    // a lookup hint: a fresh proof against the original backup key is mandatory.
+    check(remote.accountAddress === canonicalAddress || remote.accountAddress === canonicalAddress.toLowerCase());
+    for (const field of ['walletId', 'chainName', 'thresholdSignatureScheme', 'derivationPath']) {
+      check(remote[field] === walletMetadata[field]);
     }
-  }
+    if (remote.shareSetId != null) check(remote.shareSetId === walletMetadata.shareSetId);
+  } catch { return { error: 'WALLET_IDENTITY' }; }
 
   let shares;
   try {
@@ -105,7 +87,7 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
   try {
     const signature = bs58.decode(serializedSignature);
     const publicKey = createPublicKey({
-      key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bs58.decode(walletMetadata.accountAddress)).toString('base64url') },
+      key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(bs58.decode(canonicalAddress)).toString('base64url') },
       format: 'jwk'
     });
     check(signature.length === 64 && verify(null, message, publicKey, signature));

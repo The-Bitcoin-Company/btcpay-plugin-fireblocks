@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -13,7 +12,7 @@ public interface IDynamicWalletSdk
     Task VerifyAsync(WalletRecoveryData wallet, string environment, string token, CancellationToken cancellationToken);
 }
 
-public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynamicWalletSdk
+public sealed class DynamicWalletSdk : IDynamicWalletSdk
 {
     private const string SignerPath = "/opt/btcpay-fireblocks-wallet/signer.mjs";
     private const int MaxReplyBytes = WalletRecoveryPackage.MaxBytes;
@@ -54,7 +53,6 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
         try
         {
             limit.Token.ThrowIfCancellationRequested();
-            logger.LogInformation("Wallet signer starting: {Operation}", typeof(T) == typeof(bool) ? "activation proof" : "wallet creation");
             started = process.Start();
             if (!started) throw new InvalidOperationException();
             var discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
@@ -67,23 +65,17 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
                 await CopyReplyAsync(process, output, limit.Token);
                 await Task.WhenAll(discard, process.WaitForExitAsync(limit.Token));
                 if (process.ExitCode != 0) throw new IOException();
-                var result = ReadReply<T>(output.GetBuffer().AsMemory(0, (int)output.Length));
-                logger.LogInformation("Wallet signer: {Stages}", typeof(T) == typeof(bool) && result is true
-                    ? "authenticated > backup validated > wallet located > identity matched > shares reconstructed > challenge signed > signature verified"
-                    : typeof(T) == typeof(bool) ? "proof not verified" : "wallet creation returned");
-                return result;
+                return ReadReply<T>(output.GetBuffer().AsMemory(0, (int)output.Length));
             }
             finally { CryptographicOperations.ZeroMemory(output.GetBuffer()); }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) when (limit.IsCancellationRequested)
         {
-            logger.LogWarning("Wallet signer stopped: WALLET_TIMEOUT");
             throw new WalletSetupException("[WALLET_TIMEOUT] BTCPay stopped waiting for the Dynamic wallet signer. Check connectivity from the signer host to Dynamic.");
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or JsonException or IOException or OperationCanceledException)
         {
-            logger.LogWarning("Wallet signer stopped: WALLET_SIGNER");
             // Never forward process output, provider error objects or exception chains.
             throw new WalletSetupException(UnexpectedReply);
         }
@@ -97,7 +89,7 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
         }
     }
 
-    private T ReadReply<T>(ReadOnlyMemory<byte> bytes)
+    private static T ReadReply<T>(ReadOnlyMemory<byte> bytes)
     {
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = WalletRecoveryPackage.Json.MaxDepth });
         var reply = document.RootElement;
@@ -107,7 +99,7 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
             // echo the code as supplied: even an unknown code may be a secret.
             if (reply.GetPropertyCount() != 1 || error.ValueKind != JsonValueKind.String)
                 throw new WalletSetupException(UnexpectedReply);
-            var safeMessage = error.GetString() switch
+            throw new WalletSetupException(error.GetString() switch
             {
                 "WALLET_AUTH" => "[WALLET_AUTH] The wallet token could not authenticate with Dynamic. Verify the dedicated token and selected environment.",
                 "WALLET_LOOKUP" => "[WALLET_LOOKUP] The signer could not look up the wallet in Dynamic. Check the selected environment and wallet access.",
@@ -115,31 +107,10 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
                 "WALLET_SHARES" => "[WALLET_SHARES] The signer could not reconstruct the recovery shares. Verify the original file and that the host runs the matching signer version.",
                 "WALLET_SIGN" => "[WALLET_SIGN] The Dynamic SDK could not sign the challenge. Ask your Dynamic administrator to check signing policy and service availability.",
                 "WALLET_VERIFY" => "[WALLET_VERIFY] The signer could not verify the returned challenge signature against the wallet address. Keep the backup and ask the server administrator to check signer compatibility.",
-                "IDENTITY_LOCAL_ENVIRONMENT" => "[IDENTITY_LOCAL_ENVIRONMENT] Backup environment mismatch before lookup.",
-                "IDENTITY_LOCAL_METADATA" => "[IDENTITY_LOCAL_METADATA] Backup identity metadata invalid before lookup.",
-                "IDENTITY_REMOTE_METADATA" => "[IDENTITY_REMOTE_METADATA] Lookup returned no wallet metadata.",
-                "IDENTITY_accountAddress_sameKey" => "[IDENTITY_accountAddress_sameKey] Returned address text differs but decodes to the backup public key. Activation blocked.",
-                "IDENTITY_accountAddress_differentKey" => "[IDENTITY_accountAddress_differentKey] None of the recognized decodings matches the backup public key. Activation blocked.",
-                "IDENTITY_accountAddress_unrecognizedFormat" => "[IDENTITY_accountAddress_unrecognizedFormat] Returned address is not a recognized 32-byte key encoding. Activation blocked.",
-                "IDENTITY_accountAddress_ambiguousEncoding" => "[IDENTITY_accountAddress_ambiguousEncoding] Only one interpretation of the returned address matches. Activation blocked.",
-                var code => DescribeIdentityMismatch(code) ?? UnexpectedReply
-            };
-            // Only host-generated text: never log a helper payload or provider error.
-            logger.LogWarning("Wallet signer stopped: {Stage}", safeMessage);
-            throw new WalletSetupException(safeMessage);
+                _ => UnexpectedReply
+            });
         }
         return reply.Deserialize<T>(WalletRecoveryPackage.Json) ?? throw new JsonException();
-    }
-
-    private static string? DescribeIdentityMismatch(string? code)
-    {
-        foreach (var field in new[] { "walletId", "accountAddress", "chainName", "thresholdSignatureScheme", "derivationPath", "shareSetId" })
-        foreach (var reason in new[] { "remoteMissing", "backupMissing", "different" })
-        {
-            var known = $"IDENTITY_{field}_{reason}";
-            if (code == known) return $"[{known}] Authentication and lookup succeeded. Identity check stopped at {field} ({reason}); no challenge signed.";
-        }
-        return null;
     }
 
     private static async Task SendAsync(Process process, object command, CancellationToken cancellationToken)

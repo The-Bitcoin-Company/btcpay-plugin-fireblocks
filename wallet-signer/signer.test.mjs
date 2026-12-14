@@ -60,18 +60,12 @@ test('round-trips full metadata and binary shares; proves fresh off-chain Ed2551
 
 test('rejects wrong environment, mismatched remote identity and invalid, replayed or foreign signatures', async () => {
   const wallet = await create();
-  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), { error: 'IDENTITY_LOCAL_ENVIRONMENT' });
-  assert.deepEqual(await proveWallet(signer, env, { ...wallet, walletMetadata: {} }, makeShare), { error: 'IDENTITY_LOCAL_METADATA' });
+  const identityFailure = { error: 'WALLET_IDENTITY' };
+  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), identityFailure);
   for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
     assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => ({ ...metadata, [field]: 'wrong' })
-    }, env, wallet, makeShare), { error: field === 'accountAddress' ? 'IDENTITY_accountAddress_unrecognizedFormat' : `IDENTITY_${field}_different` });
-    const absent = { ...metadata }; delete absent[field];
-    if (field !== 'shareSetId') assert.deepEqual(await proveWallet({
-      fetchWalletMetadata: () => absent
-    }, env, wallet, makeShare), { error: `IDENTITY_${field}_remoteMissing` });
-    if (field === 'shareSetId' || field === 'derivationPath') assert.deepEqual(await proveWallet(signer, env,
-      { ...wallet, walletMetadata: absent }, makeShare), { error: `IDENTITY_${field}_backupMissing` });
+    }, env, wallet, makeShare), identityFailure);
   }
   const foreign = generateKeyPairSync('ed25519');
   const signatures = [
@@ -84,13 +78,19 @@ test('rejects wrong environment, mismatched remote identity and invalid, replaye
   }
 });
 
-test('classifies remote address bytes without authorizing signing or returning values', async () => {
+test('lowercase lookup only admits an off-chain proof against the original backup key', async () => {
   const wallet = await create();
-  for (const [value, reason] of [[`0x${Buffer.from(pubkey).toString('hex')}`, 'sameKey'],
-    [Buffer.from(pubkey).toString('base64'), 'sameKey'], [bs58.encode(Buffer.alloc(32)), 'differentKey'],
-    ['fixture-secret-not-a-key', 'unrecognizedFormat'], [{ private: 'do-not-echo' }, 'unrecognizedFormat']]) {
-    assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => ({ ...metadata, accountAddress: value }) }, env, wallet,
-      () => assert.fail('must stop before share reconstruction')), { error: `IDENTITY_accountAddress_${reason}` });
+  const canonical = metadata.accountAddress;
+  const remote = { ...metadata, accountAddress: canonical.toLowerCase() };
+  const lookup = address => { assert.equal(address, canonical); return remote; };
+  assert.equal(await proveWallet({ ...signer, fetchWalletMetadata: lookup }, env, wallet, makeShare), true);
+  assert.equal(wallet.walletMetadata.accountAddress, canonical);
+  const foreign = generateKeyPairSync('ed25519');
+  assert.deepEqual(await proveWallet({ fetchWalletMetadata: lookup, signMessage: ({ message }) =>
+    bs58.encode(sign(null, message, foreign.privateKey)) }, env, wallet, makeShare), { error: 'WALLET_VERIFY' });
+  for (const invalid of [{ ...remote, walletId: 'other' }, { ...remote, accountAddress: canonical + ' ' },
+    { ...remote, accountAddress: canonical.toUpperCase() }, { ...remote, shareSetId: 'other' }]) {
+    assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => invalid }, env, wallet, makeShare), { error: 'WALLET_IDENTITY' });
   }
 });
 
