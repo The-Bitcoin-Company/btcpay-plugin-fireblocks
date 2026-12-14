@@ -40,6 +40,27 @@ export async function runWalletOperation(client, { operation, environmentId, tok
   return operation === 'create' ? createWallet(client, environmentId) : proveWallet(client, environmentId, wallet, shareFactory);
 }
 
+// Diagnostic only. Do not normalize the signed identity or use this result to authorize.
+function addressMismatch(original, returned) {
+  const expected = Buffer.from(bs58.decode(original)); // already validated
+  const candidates = [];
+  if (typeof returned === 'string' && returned.length <= 66) {
+    try {
+      const bytes = bs58.decode(returned);
+      if (bytes.length === 32 && bs58.encode(bytes) === returned) candidates.push(Buffer.from(bytes));
+    } catch { /* not base58 */ }
+    if (/^(?:0x)?[0-9a-f]{64}$/i.test(returned)) candidates.push(Buffer.from(returned.replace(/^0x/i, ''), 'hex'));
+    for (const encoding of ['base64', 'base64url']) {
+      const bytes = Buffer.from(returned, encoding);
+      const canonical = bytes.toString(encoding).replace(/=+$/, '');
+      if (bytes.length === 32 && (returned === canonical || returned === canonical + '=')) candidates.push(bytes);
+    }
+  }
+  if (!candidates.length) return 'unrecognizedFormat';
+  const matches = candidates.filter(bytes => bytes.equals(expected)).length;
+  return !matches ? 'differentKey' : matches === candidates.length ? 'sameKey' : 'ambiguousEncoding';
+}
+
 export async function proveWallet(client, environmentId, wallet, shareFactory) {
   // Codes describe our operations, never an exception or claim about why the
   // SDK/provider failed. Even a provider error with its own code is discarded.
@@ -58,6 +79,8 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
     if (field === 'shareSetId' && remote[field] == null) continue; // Optional in older API responses.
     if (remote[field] !== walletMetadata[field]) {
       const reason = remote[field] == null ? 'remoteMissing' : walletMetadata[field] == null ? 'backupMissing' : 'different';
+      if (field === 'accountAddress' && reason === 'different')
+        return { error: `IDENTITY_accountAddress_${addressMismatch(walletMetadata[field], remote[field])}` };
       return { error: `IDENTITY_${field}_${reason}` };
     }
   }

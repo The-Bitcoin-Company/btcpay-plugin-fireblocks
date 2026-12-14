@@ -118,6 +118,10 @@ public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynami
                 "IDENTITY_LOCAL_ENVIRONMENT" => "[IDENTITY_LOCAL_ENVIRONMENT] Backup environment mismatch before lookup.",
                 "IDENTITY_LOCAL_METADATA" => "[IDENTITY_LOCAL_METADATA] Backup identity metadata invalid before lookup.",
                 "IDENTITY_REMOTE_METADATA" => "[IDENTITY_REMOTE_METADATA] Lookup returned no wallet metadata.",
+                "IDENTITY_accountAddress_sameKey" => "[IDENTITY_accountAddress_sameKey] Returned address text differs but decodes to the backup public key. Activation blocked.",
+                "IDENTITY_accountAddress_differentKey" => "[IDENTITY_accountAddress_differentKey] None of the recognized decodings matches the backup public key. Activation blocked.",
+                "IDENTITY_accountAddress_unrecognizedFormat" => "[IDENTITY_accountAddress_unrecognizedFormat] Returned address is not a recognized 32-byte key encoding. Activation blocked.",
+                "IDENTITY_accountAddress_ambiguousEncoding" => "[IDENTITY_accountAddress_ambiguousEncoding] Only one interpretation of the returned address matches. Activation blocked.",
                 var code => DescribeIdentityMismatch(code) ?? UnexpectedReply
             };
             // Only host-generated text: never log a helper payload or provider error.

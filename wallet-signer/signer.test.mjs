@@ -65,7 +65,7 @@ test('rejects wrong environment, mismatched remote identity and invalid, replaye
   for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
     assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => ({ ...metadata, [field]: 'wrong' })
-    }, env, wallet, makeShare), { error: `IDENTITY_${field}_different` });
+    }, env, wallet, makeShare), { error: field === 'accountAddress' ? 'IDENTITY_accountAddress_unrecognizedFormat' : `IDENTITY_${field}_different` });
     const absent = { ...metadata }; delete absent[field];
     if (field !== 'shareSetId') assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => absent
@@ -81,6 +81,16 @@ test('rejects wrong environment, mismatched remote identity and invalid, replaye
   ];
   for (const signMessage of signatures) {
     assert.deepEqual(await proveWallet({ ...signer, signMessage }, env, wallet, makeShare), { error: 'WALLET_VERIFY' });
+  }
+});
+
+test('classifies remote address bytes without authorizing signing or returning values', async () => {
+  const wallet = await create();
+  for (const [value, reason] of [[`0x${Buffer.from(pubkey).toString('hex')}`, 'sameKey'],
+    [Buffer.from(pubkey).toString('base64'), 'sameKey'], [bs58.encode(Buffer.alloc(32)), 'differentKey'],
+    ['fixture-secret-not-a-key', 'unrecognizedFormat'], [{ private: 'do-not-echo' }, 'unrecognizedFormat']]) {
+    assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => ({ ...metadata, accountAddress: value }) }, env, wallet,
+      () => assert.fail('must stop before share reconstruction')), { error: `IDENTITY_accountAddress_${reason}` });
   }
 });
 
