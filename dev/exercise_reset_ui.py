@@ -218,8 +218,8 @@ if args.wallet:
         "fixture-code-WALLET_SIGN": ("WALLET_SIGN", "could not sign the challenge"),
         "fixture-code-WALLET_VERIFY": ("WALLET_VERIFY", "could not verify the returned challenge signature"),
         "fixture-timeout": ("WALLET_TIMEOUT", "BTCPay stopped waiting"),
-        **dict.fromkeys(("fixture-code-fixture-raw-wallet-output-do-not-leak", "fixture-unexpected-exit",
-                        "fixture-malformed-reply", "fixture-extra-field", "fixture-false-proof"),
+        **dict.fromkeys(("fixture-code-fixture-raw-wallet-output-do-not-leak", "fixture-code-IDENTITY_MASK_7",
+                        "fixture-unexpected-exit", "fixture-malformed-reply", "fixture-extra-field", "fixture-false-proof"),
                        ("WALLET_SIGNER", "signer could not complete the request")),
     }
     for denied_token, (code, message) in rejected_cases.items():
@@ -230,7 +230,7 @@ if args.wallet:
         assert form(rejected, "/fireblocks")["fields"]["Enabled"] == "false"
         assert all(value not in rejected for value in (
             denied_token, wallet_fields["recoveryPassphrase"], "fixture-raw-wallet-output-do-not-leak",
-            "fixture-only-not-a-real-share", "AssertionError"
+            "fixture-only-not-a-real-share", "AssertionError", "IDENTITY_MASK_"
         )), code
     active = upload(rejected, wallet_fields)
     existing_binding = form(active, "/wallet/clear")["fields"]["bindingId"]

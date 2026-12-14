@@ -6,10 +6,14 @@ import bs58 from 'bs58';
 import { createWallet, proveWallet, runWalletOperation } from './wallet.mjs';
 
 const env = '00000000-0000-4000-8000-000000000001';
-const pair = generateKeyPairSync('ed25519');
-const pubkey = Uint8Array.from(Buffer.from(pair.publicKey.export({ format: 'jwk' }).x, 'base64url'));
+let pair, pubkey, address;
+do {
+  pair = generateKeyPairSync('ed25519');
+  pubkey = Uint8Array.from(Buffer.from(pair.publicKey.export({ format: 'jwk' }).x, 'base64url'));
+  address = bs58.encode(pubkey);
+} while (address === address.toLowerCase() || address === address.toUpperCase());
 const metadata = {
-  walletId: 'fixture-wallet', accountAddress: bs58.encode(pubkey), chainName: 'SVM',
+  walletId: 'fixture-wallet', accountAddress: address, chainName: 'SVM',
   thresholdSignatureScheme: 'TWO_OF_TWO', derivationPath: '{}', shareSetId: 'fixture-set',
   externalServerKeySharesBackupInfo: { backups: { external: ['fixture-pointer'] } }
 };
@@ -60,16 +64,19 @@ test('round-trips full metadata and binary shares; proves fresh off-chain Ed2551
 
 test('rejects wrong environment, mismatched remote identity and invalid, replayed or foreign signatures', async () => {
   const wallet = await create();
-  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), { error: 'IDENTITY_MASK_64' });
-  for (const [i, field] of ['accountAddress', 'walletId', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId'].entries()) {
+  const identityFailure = { error: 'WALLET_IDENTITY' };
+  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), identityFailure);
+  for (const field of ['accountAddress', 'walletId', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
     assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => ({ ...metadata, [field]: 'wrong' })
-    }, env, wallet, makeShare), { error: `IDENTITY_MASK_${1 << i}` });
+    }, env, wallet, makeShare), identityFailure);
   }
+  assert.equal(await proveWallet(signer, env, wallet, makeShare), true);
+  const replay = bs58.encode(sign(null, messages.at(-1), pair.privateKey));
   const foreign = generateKeyPairSync('ed25519');
   const signatures = [
     () => 'not-base58-0', () => bs58.encode(Buffer.alloc(32)), () => bs58.encode(Buffer.alloc(64)),
-    () => bs58.encode(sign(null, messages[0], pair.privateKey)),
+    () => replay,
     ({ message }) => bs58.encode(sign(null, message, foreign.privateKey))
   ];
   for (const signMessage of signatures) {
@@ -82,16 +89,22 @@ test('lowercase lookup only admits an off-chain proof against the original backu
   const canonical = metadata.accountAddress;
   const remote = { ...metadata, chainName: 'SOL', accountAddress: canonical.toLowerCase() };
   const lookup = address => { assert.equal(address, canonical); return remote; };
-  assert.equal(await proveWallet({ ...signer, fetchWalletMetadata: lookup }, env, wallet, makeShare), true);
+  for (const result of [remote, { ...remote, chainName: 'SVM' }, { ...remote, accountAddress: canonical }]) {
+    assert.equal(await proveWallet({ ...signer, fetchWalletMetadata: address => {
+      assert.equal(address, canonical);
+      return result;
+    } }, env, wallet, makeShare), true);
+  }
   assert.equal(wallet.walletMetadata.accountAddress, canonical);
   const foreign = generateKeyPairSync('ed25519');
   assert.deepEqual(await proveWallet({ fetchWalletMetadata: lookup, signMessage: ({ message }) =>
     bs58.encode(sign(null, message, foreign.privateKey)) }, env, wallet, makeShare), { error: 'WALLET_VERIFY' });
-  for (const [invalid, mask] of [[{ ...remote, walletId: 'other' }, 2], [{ ...remote, accountAddress: canonical + ' ' }, 1],
-    [{ ...remote, accountAddress: canonical.toUpperCase() }, 1], [{ ...remote, shareSetId: 'other' }, 32],
-    [{ ...remote, chainName: null }, 4], [{ ...remote, chainName: 'sol' }, 4], [{ ...remote, chainName: 'EVM' }, 4],
-    [{ ...remote, chainName: 'other', derivationPath: null }, 20]]) {
-    assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => invalid }, env, wallet, makeShare), { error: `IDENTITY_MASK_${mask}` });
+  const invalidLookups = [null, { ...remote, walletId: 'other' }, { ...remote, accountAddress: canonical + ' ' },
+    { ...remote, accountAddress: canonical.toUpperCase() }, { ...remote, shareSetId: 'other' },
+    { ...remote, chainName: null }, { ...remote, chainName: 'sol' }, { ...remote, chainName: 'EVM' },
+    { ...remote, thresholdSignatureScheme: 'TWO_OF_THREE' }, { ...remote, derivationPath: null }];
+  for (const invalid of invalidLookups) {
+    assert.deepEqual(await proveWallet({ fetchWalletMetadata: () => invalid }, env, wallet, makeShare), { error: 'WALLET_IDENTITY' });
   }
 });
 
