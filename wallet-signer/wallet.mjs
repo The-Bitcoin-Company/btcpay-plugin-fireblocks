@@ -50,7 +50,7 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
     validateMetadata(walletMetadata);
     canonicalAddress = walletMetadata.accountAddress;
     check(bs58.encode(bs58.decode(canonicalAddress)) === canonicalAddress);
-  } catch { return { error: 'WALLET_IDENTITY' }; }
+  } catch { return { error: 'IDENTITY_MASK_64' }; }
 
   // The token authenticated the explicitly selected environment. Resolve the
   // address there, but do not replace the original full metadata with the lookup.
@@ -60,12 +60,13 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
   try {
     // Dynamic's SVM lookup can return the exact address lowercased. This is only
     // a lookup hint: a fresh proof against the original backup key is mandatory.
-    check(remote.accountAddress === canonicalAddress || remote.accountAddress === canonicalAddress.toLowerCase());
-    for (const field of ['walletId', 'chainName', 'thresholdSignatureScheme', 'derivationPath']) {
-      check(remote[field] === walletMetadata[field]);
+    let mismatch = remote.accountAddress === canonicalAddress || remote.accountAddress === canonicalAddress.toLowerCase() ? 0 : 1;
+    for (const [field, bit] of [['walletId', 2], ['chainName', 4], ['thresholdSignatureScheme', 8], ['derivationPath', 16]]) {
+      if (remote[field] !== walletMetadata[field]) mismatch |= bit;
     }
-    if (remote.shareSetId != null) check(remote.shareSetId === walletMetadata.shareSetId);
-  } catch { return { error: 'WALLET_IDENTITY' }; }
+    if (remote.shareSetId != null && remote.shareSetId !== walletMetadata.shareSetId) mismatch |= 32;
+    if (mismatch) return { error: `IDENTITY_MASK_${mismatch}` };
+  } catch { return { error: 'IDENTITY_MASK_128' }; }
 
   let shares;
   try {

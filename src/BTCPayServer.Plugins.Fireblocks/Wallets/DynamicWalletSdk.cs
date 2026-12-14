@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -12,7 +13,7 @@ public interface IDynamicWalletSdk
     Task VerifyAsync(WalletRecoveryData wallet, string environment, string token, CancellationToken cancellationToken);
 }
 
-public sealed class DynamicWalletSdk : IDynamicWalletSdk
+public sealed class DynamicWalletSdk(ILogger<DynamicWalletSdk> logger) : IDynamicWalletSdk
 {
     private const string SignerPath = "/opt/btcpay-fireblocks-wallet/signer.mjs";
     private const int MaxReplyBytes = WalletRecoveryPackage.MaxBytes;
@@ -89,7 +90,7 @@ public sealed class DynamicWalletSdk : IDynamicWalletSdk
         }
     }
 
-    private static T ReadReply<T>(ReadOnlyMemory<byte> bytes)
+    private T ReadReply<T>(ReadOnlyMemory<byte> bytes)
     {
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = WalletRecoveryPackage.Json.MaxDepth });
         var reply = document.RootElement;
@@ -99,7 +100,18 @@ public sealed class DynamicWalletSdk : IDynamicWalletSdk
             // echo the code as supplied: even an unknown code may be a secret.
             if (reply.GetPropertyCount() != 1 || error.ValueKind != JsonValueKind.String)
                 throw new WalletSetupException(UnexpectedReply);
-            throw new WalletSetupException(error.GetString() switch
+            var code = error.GetString();
+            const string prefix = "IDENTITY_MASK_";
+            if (code is { Length: <= 17 } && code.StartsWith(prefix, StringComparison.Ordinal) &&
+                byte.TryParse(code.AsSpan(prefix.Length), out var mask) && mask is (> 0 and <= 64) or 128 &&
+                code == prefix + mask.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            {
+                string[] fields = ["accountAddress", "walletId", "chainName", "thresholdSignatureScheme", "derivationPath", "shareSetId", "localBackup", "remoteMetadata"];
+                logger.LogWarning("Solana wallet identity proof stopped before signing: {Fields}",
+                    string.Join(", ", fields.Where((_, i) => (mask & (1 << i)) != 0)));
+                code = "WALLET_IDENTITY";
+            }
+            throw new WalletSetupException(code switch
             {
                 "WALLET_AUTH" => "[WALLET_AUTH] The wallet token could not authenticate with Dynamic. Verify the dedicated token and selected environment.",
                 "WALLET_LOOKUP" => "[WALLET_LOOKUP] The signer could not look up the wallet in Dynamic. Check the selected environment and wallet access.",
