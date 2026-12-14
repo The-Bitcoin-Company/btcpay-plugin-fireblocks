@@ -50,6 +50,8 @@ Install the updated plugin **and** rebuild the optional signer host from the sam
 
 The retry with the operator's existing staging backup is pending and is separate from the devnet release exercise.
 
+For activation diagnostics the BTCPay service log records operation start and a redacted outcome. `IDENTITY_LOCAL_*` stops before lookup. `IDENTITY_<field>_<reason>` means authentication and lookup completed, but that identity comparison failed before signing. `remoteMissing` / `backupMissing` indicate a null or absent value on the named side; `different` reports inequality without disclosing either value. This does not relax any comparison. A timeout does not establish which SDK step completed. Do not collect raw SDK logs or share the recovery file to investigate.
+
 ## Operator devnet acceptance
 
 **Pending live evidence.** The fixture and native-load checks do not prove a live Dynamic authentication/MPC ceremony, provider policy compatibility, a Solana RPC transfer or a production rollout. Use an isolated Dynamic nonproduction environment with disposable wallets and authorized access, outside CI. Do not use the generated public address for Solana mainnet checkout during this exercise; Solana keys have the same address on mainnet and devnet. Base Sepolia is only the unrelated Flow testnet profile, not a way to exercise this signer.

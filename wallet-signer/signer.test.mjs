@@ -60,12 +60,18 @@ test('round-trips full metadata and binary shares; proves fresh off-chain Ed2551
 
 test('rejects wrong environment, mismatched remote identity and invalid, replayed or foreign signatures', async () => {
   const wallet = await create();
-  const identityFailure = { error: 'WALLET_IDENTITY' };
-  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), identityFailure);
+  assert.deepEqual(await proveWallet(signer, `${env}0`, wallet, makeShare), { error: 'IDENTITY_LOCAL_ENVIRONMENT' });
+  assert.deepEqual(await proveWallet(signer, env, { ...wallet, walletMetadata: {} }, makeShare), { error: 'IDENTITY_LOCAL_METADATA' });
   for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
     assert.deepEqual(await proveWallet({
       fetchWalletMetadata: () => ({ ...metadata, [field]: 'wrong' })
-    }, env, wallet, makeShare), identityFailure);
+    }, env, wallet, makeShare), { error: `IDENTITY_${field}_different` });
+    const absent = { ...metadata }; delete absent[field];
+    if (field !== 'shareSetId') assert.deepEqual(await proveWallet({
+      fetchWalletMetadata: () => absent
+    }, env, wallet, makeShare), { error: `IDENTITY_${field}_remoteMissing` });
+    if (field === 'shareSetId' || field === 'derivationPath') assert.deepEqual(await proveWallet(signer, env,
+      { ...wallet, walletMetadata: absent }, makeShare), { error: `IDENTITY_${field}_backupMissing` });
   }
   const foreign = generateKeyPairSync('ed25519');
   const signatures = [

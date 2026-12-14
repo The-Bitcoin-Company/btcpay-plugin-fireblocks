@@ -44,22 +44,23 @@ export async function proveWallet(client, environmentId, wallet, shareFactory) {
   // Codes describe our operations, never an exception or claim about why the
   // SDK/provider failed. Even a provider error with its own code is discarded.
   const { walletMetadata, externalServerKeyShares } = wallet ?? {};
-  try {
-    check(wallet?.environmentId === environmentId);
-    validateMetadata(walletMetadata);
-  } catch { return { error: 'WALLET_IDENTITY' }; }
+  if (wallet?.environmentId !== environmentId) return { error: 'IDENTITY_LOCAL_ENVIRONMENT' };
+  try { validateMetadata(walletMetadata); }
+  catch { return { error: 'IDENTITY_LOCAL_METADATA' }; }
 
   // The token authenticated the explicitly selected environment. Resolve the
   // address there, but do not replace the original full metadata with the lookup.
   let remote;
   try { remote = await client.fetchWalletMetadata(walletMetadata.accountAddress); }
   catch { return { error: 'WALLET_LOOKUP' }; }
-  try {
-    for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath']) {
-      check(remote[field] === walletMetadata[field]);
+  if (!remote || typeof remote !== 'object') return { error: 'IDENTITY_REMOTE_METADATA' };
+  for (const field of ['walletId', 'accountAddress', 'chainName', 'thresholdSignatureScheme', 'derivationPath', 'shareSetId']) {
+    if (field === 'shareSetId' && remote[field] == null) continue; // Optional in older API responses.
+    if (remote[field] !== walletMetadata[field]) {
+      const reason = remote[field] == null ? 'remoteMissing' : walletMetadata[field] == null ? 'backupMissing' : 'different';
+      return { error: `IDENTITY_${field}_${reason}` };
     }
-    if (remote.shareSetId != null) check(remote.shareSetId === walletMetadata.shareSetId);
-  } catch { return { error: 'WALLET_IDENTITY' }; }
+  }
 
   let shares;
   try {
