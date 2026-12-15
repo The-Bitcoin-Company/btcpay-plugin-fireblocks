@@ -20,7 +20,7 @@ public sealed class UIFireblocksSweepController(SolanaSweepService sweeps) : Con
     [HttpGet]
     public async Task<IActionResult> Index()
     {
-        try { return View(await sweeps.GetAsync(StoreId, HttpContext.RequestAborted)); }
+        try { return View("/Views/UIFireblocksSweep/Index.cshtml", await sweeps.GetAsync(StoreId, HttpContext.RequestAborted)); }
         catch (WalletSetupException ex) { return BadRequest(ex.Message); }
     }
 

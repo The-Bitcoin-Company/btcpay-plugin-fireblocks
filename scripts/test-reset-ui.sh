@@ -39,7 +39,7 @@ if [[ "${1:-}" == --wallet ]]; then
     --mount "type=bind,source=$root,target=/fixture" \
     --mount "type=bind,source=$repo/dev/wallet_signer_fixture.mjs,target=/opt/btcpay-fireblocks-wallet/signer.mjs,readonly" \
     -e HOME=/fixture/home -e XDG_CONFIG_HOME=/fixture/home/config -e XDG_STATE_HOME=/fixture/home/state \
-    -e BTCPAY_PLUGINDIR=/fixture/plugins fireblocks-wallet-host:0.1.4 BTCPayServer.dll \
+    -e BTCPAY_PLUGINDIR=/fixture/plugins fireblocks-wallet-host:0.1.5 BTCPayServer.dll \
     --network=regtest --nodefaultchain=true --postgres='Host=/fixture;Database=postgres;Username=fixture;Pooling=false' \
     --bind="127.0.0.1:$port" --datadir=/fixture/data --disable-registration=false --cheatmode=true)
 else

@@ -2,6 +2,8 @@
 @using BTCPayServer.Plugins.Fireblocks.Wallets
 @model SweepPage
 @{
+    ViewData.SetLayoutModel(new LayoutModel("Fireblocks", "Fireblocks Flow").SetCategory(WellKnownCategories.Store));
+    Layout = "_Layout";
     ViewData["Title"] = "Manual Solana USDC sweeps";
     var storeId = Context.Request.RouteValues["storeId"]?.ToString();
     string Usdc(ulong atomic) => (atomic / 1_000_000m).ToString("0.000000", CultureInfo.InvariantCulture);

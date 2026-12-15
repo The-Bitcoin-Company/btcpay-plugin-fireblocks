@@ -137,11 +137,11 @@ public class FlowConfigurationTests
     }
 
     [Fact]
-    public void RuntimeContainsNoCoreVaultOrSweepTypesOrRoutes()
+    public void RuntimeContainsNoCoreVaultOrLegacySweepTypesOrRoutes()
     {
         var types = typeof(Plugin).Assembly.GetTypes();
         Assert.DoesNotContain(types, t => t.Namespace == "BTCPayServer.Plugins.Fireblocks.Core" ||
-            t.Name.Contains("Vault") || t.Name.Contains("Sweep") || t.Name.Contains("CoreApi"));
+            t.Name.Contains("Vault") || t.Name.Contains("CoreApi") || t.Name.Contains("SweepWorker"));
         Assert.DoesNotContain(typeof(UIFireblocksController).GetMethods(), m =>
             m.Name is "ConfigureCore" or "ConfigureVault" or "Sweep");
     }

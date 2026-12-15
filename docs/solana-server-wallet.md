@@ -1,4 +1,6 @@
-# Optional Solana server wallet (0.1.4)
+# Optional Solana server wallet (introduced in 0.1.4)
+
+Current release: **0.1.5**, adding [manual Solana USDC sweeps](manual-solana-sweeps.md). The design below records #32's original non-spending scope; install the current matching signer/plugin and use the [canonical configuration reference](../README.md#manual-solana-usdc-sweeps) for the cumulative interface. Historical fixture evidence below is not sweep acceptance.
 
 ## Minimal-safe design
 
@@ -22,9 +24,9 @@ Staging at `70d4a3c` confirmed that SDK 1.1.97 can return a lowercase Solana loo
 Follow the [configuration reference](../README.md#optional-solana-server-wallet) for all store inputs and actions. Nothing needs to be installed at the host level for address-only Flow. For the optional wallet, use the matching source revision to build the supported Debian/Ubuntu-based BTCPay 2.4.7 image (Linux x64; Dynamic also documents a Linux arm64 native addon, not exercised here):
 
 ```sh
-docker build -t fireblocks-wallet-host:0.1.4 wallet-signer
+docker build -t fireblocks-wallet-host:0.1.5 wallet-signer
 printf '%s' '{"operation":"probe"}' | docker run --rm --network none -i \
-  --entrypoint node fireblocks-wallet-host:0.1.4 --tls-min-v1.3 /opt/btcpay-fireblocks-wallet/signer.mjs
+  --entrypoint node fireblocks-wallet-host:0.1.5 --tls-min-v1.3 /opt/btcpay-fireblocks-wallet/signer.mjs
 ```
 
 The probe should return `true` without any credentials or network. Use that image in place of `btcpayserver/btcpayserver:2.4.7` for the BTCPay service only, retaining the normal BTCPay entry point, data volume, database and proxy. Install the `.btcpay` separately through the normal plugin upload. Linux native administrators can install the same locked helper files and `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` output under `/opt/btcpay-fireblocks-wallet`, with Node 24 on the trusted BTCPay service `PATH`. Keep the helper and its dependencies administrator-owned and read-only to untrusted users, and protect the host, TLS ingress, data directory and operator sessions. The helper uses the SDK's default Dynamic HTTPS and MPC relay endpoints; no custom provider URL, CLI credential, socket or inbound port is required. Do not capture wallet request bodies, child process I/O or crash dumps, or enable SDK debug logging.

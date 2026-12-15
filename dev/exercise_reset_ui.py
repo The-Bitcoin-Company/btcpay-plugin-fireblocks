@@ -257,13 +257,38 @@ if args.wallet:
     settings = json.dumps(api("GET", f"/api/v1/stores/{a}/payment-methods/FIREBLOCKS-FLOW?includeConfig=true"))
     for value in (wallet_fields["walletToken"], "fixture-wallet", "fixture-only-not-a-real-share", "protectedState"):
         assert value not in settings
-    detached, _ = post(form(saved, "/wallet/clear"), {"confirmed": "true"})
+    # Actual manual sweep forms with a no-network fixture subprocess.
+    sweep_url = f"/stores/{a}/fireblocks/sweeps"
+    sweep_page = get(sweep_url)
+    assert "Save recipient only" in sweep_page and "pooled wallet balance" in sweep_page
+    recipient = "11111111111111111111111111111113"
+    sweep_page, _ = post(form(sweep_page, "/sweeps/recipient"), {"address": recipient})
+    assert "No funds moved" in sweep_page and recipient in sweep_page
+    sweep_page, _ = post(form(sweep_page, "/sweeps/review"), {"amount": "1.000001"})
+    assert "1.000001 USDC" in sweep_page and "0.002039280 SOL" in sweep_page
+    confirmation = form(sweep_page, "/sweeps/confirm")
+    sweep_page, _ = post(confirmation, {"confirmed": "true"})
+    assert "Pending reconciliation" in sweep_page and "fixture-public-sweep-signature" in sweep_page
+    sweep_page, _ = post(confirmation, {"confirmed": "true"})
+    assert "Pending reconciliation" in sweep_page
+    blocked, _ = post(form(get(wallet_url), "/wallet/clear"), {"confirmed": "true"})
+    assert "pending reconciliation" in blocked and "Active wallet address" in blocked
+    sweep_page, _ = post(form(get(sweep_url), "/sweeps/track"), {})
+    assert "Pending reconciliation" in sweep_page
+    # Fixture-only finality evidence (not a real-chain acceptance result).
+    sql(f'''UPDATE "StoreSettings" SET "Value"=jsonb_set("Value", '{{0,state}}', '"Succeeded"') WHERE "StoreId"='{a}' AND "Name"='Fireblocks.SolanaSweepHistory' ''')
+    assert "Verified success (finalized)" in get(sweep_url)
+    print("PASS: separate recipient save, exact review including rent, mandatory confirmation, duplicate submission, pending tracking and clear guard through installed forms (mock chain).")
+    detached, _ = post(form(get(wallet_url), "/wallet/clear"), {"confirmed": "true"})
     assert "Local signing access detached." in detached and "Active wallet address" not in detached
     assert form(detached, "/fireblocks")["fields"]["SolanaDestinationAddress"] == address
     assert form(detached, "/fireblocks")["fields"]["Enabled"] == "true"
     restored = upload(detached, wallet_fields)
     assert "Solana wallet active." in restored and address in restored and "Active wallet address" in restored
     assert "Active wallet address" not in get(f"/stores/{b}/fireblocks")
+    after_restore = get(sweep_url)
+    assert recipient not in form(after_restore, "/sweeps/recipient")["fields"].get("address", "")
+    assert "Confirm and submit" not in after_restore and "Verified success (finalized)" in after_restore
     print("PASS: disposable installed plugin, real cookie-authenticated generate/download/activate/clear/restore forms, no-cache, no implicit Flow save, Base Sepolia denied, and other store unchanged. Fake signer subprocess only; no external wallet or funds.")
     raise SystemExit(0)
 configure(a)
@@ -293,6 +318,7 @@ def denied_wallet_post(opener, path, fields):
 
 
 assert denied_wallet_post(http, wallet_path + "/clear", {"confirmed": "true"})[0] == 400
+assert denied_wallet_post(http, f"/stores/{a}/fireblocks/sweeps/confirm", {"confirmed": "true"})[0] == 400
 owner_http, owner_basic = http, basic
 outsider = "fixture-" + uuid.uuid4().hex + "@example.test"
 api("POST", "/api/v1/users", {"email": outsider, "password": password, "isAdministrator": False})
@@ -314,8 +340,14 @@ for action in ("generate", "activate", "clear"):
     })
     redirect_path = urllib.parse.urlsplit(location).path.lower()
     assert code in (403, 404) or (code == 302 and redirect_path in ("/errors/403", "/errors/404")), (action, code, redirect_path)
+for action in ("recipient", "review", "confirm", "track"):
+    code, location = denied_wallet_post(no_redirect, f"/stores/{a}/fireblocks/sweeps/" + action, {
+        "__RequestVerificationToken": csrf, "confirmed": "true", "amount": "1"
+    })
+    redirect_path = urllib.parse.urlsplit(location).path.lower()
+    assert code in (403, 404) or (code == 302 and redirect_path in ("/errors/403", "/errors/404")), (action, code)
 http, basic = owner_http, owner_basic
-print("PASS: address-only UI without the signer; wallet POST antiforgery and cross-store denial for generate, activate and clear.")
+print("PASS: address-only UI without the signer; wallet and sweep POST antiforgery and cross-store authorization denial.")
 # Fixture-only expired invoice, seeded in the isolated database. No blockchain
 # backend, hosted link or payer transaction is activated by this exercise.
 invoice = uuid.uuid4().hex
