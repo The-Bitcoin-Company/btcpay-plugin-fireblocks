@@ -66,7 +66,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       # Exercise the same upload/download layout on PRs as the release job uses.
+      # Artifact visibility can briefly lag a successful upload. Retry only the
+      # transport step; the last attempt and checksum verification remain fatal.
       - name: Download plugin for artifact contract check
+        id: download_plugin
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fireblocks-plugin
+          path: artifacts/download
+      - name: Wait before retrying plugin download
+        if: steps.download_plugin.outcome == 'failure'
+        run: sleep 10
+      - name: Retry plugin download
+        id: retry_download_plugin
+        if: steps.download_plugin.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fireblocks-plugin
+          path: artifacts/download
+      - name: Wait before final plugin download
+        if: steps.download_plugin.outcome == 'failure' && steps.retry_download_plugin.outcome == 'failure'
+        run: sleep 30
+      - name: Final plugin download attempt
+        if: steps.download_plugin.outcome == 'failure' && steps.retry_download_plugin.outcome == 'failure'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: fireblocks-plugin
