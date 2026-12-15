@@ -29,6 +29,10 @@
                 <button id="copy-wallet-address" type="button" class="btn btn-secondary">Copy address</button>
             </div>
             <button id="use-wallet-address" type="button" class="btn btn-secondary mb-2" hidden="@Model.UseBaseSepoliaTestnet">Use as Flow settlement address</button>
+            @if (wallet.SignerInstalled)
+            {
+                <p><a asp-controller="UIFireblocksSweep" asp-action="Index" asp-route-storeId="@storeId">Manual Solana USDC sweeps</a></p>
+            }
             <p class="form-text">Using this button fills the receiving address above. Review it and select <strong>Save settings</strong> to change checkout. Other Solana stores can paste the public address without gaining signing access.</p>
         }
         else

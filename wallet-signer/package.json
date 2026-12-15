@@ -6,7 +6,7 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "test": "node --test signer.test.mjs"
+    "test": "node --test signer.test.mjs sweep.test.mjs"
   },
   "dependencies": {
     "@dynamic-labs-wallet/node": "1.1.97",
