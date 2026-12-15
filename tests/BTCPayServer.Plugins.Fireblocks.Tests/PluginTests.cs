@@ -20,7 +20,7 @@ public class PluginTests
         Assert.Contains("hosted payment links", plugin.Description);
         var dependency = Assert.Single(plugin.Dependencies);
         Assert.Equal("BTCPayServer", dependency.Identifier);
-        Assert.Equal(">=2.5.0 && <2.5.1", dependency.Condition);
+        Assert.Equal(">=2.5.0 && <2.6.0", dependency.Condition);
     }
 
     [Theory]
@@ -29,8 +29,10 @@ public class PluginTests
     [InlineData("2.4.99", false)]
     [InlineData("2.5.0", true)]
     [InlineData("2.5.0.0", true)]
-    [InlineData("2.5.1", false)]
+    [InlineData("2.5.1", true)]
+    [InlineData("2.5.99", true)]
     [InlineData("2.6.0", false)]
+    [InlineData("2.6.0.0", false)]
     [InlineData("3.0.0", false)]
     public void DependencyEnforcesSupportedHostVersions(string version, bool supported)
     {

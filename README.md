@@ -12,7 +12,7 @@ Flow needs an ordinary receiving address, a Dynamic environment/token and webhoo
 
 Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
-Current release candidate: **0.1.6** for **BTCPay Server 2.5.0** only. See the [release notes and isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
+Current release candidate: **0.1.6** for **BTCPay Server 2.5.x**, built and runtime-tested on **2.5.0**. See the [release notes and isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
 
 ## Prerequisites
 
@@ -87,7 +87,7 @@ The current template uses a **ProjectReference to a source submodule, not a BTCP
 The BTCPay dependency is therefore pinned by the gitlink at `submodules/btcpayserver`:
 **v2.5.0**, commit `95bc38a49989f27b350713f3b170a581c71c7285`.
 Do not replace this with an unversioned checkout or an invented package reference.
-The runtime dependency is `>=2.5.0 && <2.5.1`: 2.5.0 is the tested release; 2.4.x and later patches/minors are rejected. Use plugin **0.1.5** on 2.4.x until upgrading BTCPay. No backward compatibility is claimed for 0.1.6.
+The runtime dependency is `>=2.5.0 && <2.6.0`: 2.5.x patch updates are admitted without requiring another plugin release; 2.4.x and 2.6.0+ are rejected. The build and isolated-host runtime checks use 2.5.0; parser tests of later patch numbers verify admission policy, not runtime compatibility of each patch. Use plugin **0.1.5** on 2.4.x until upgrading BTCPay. No backward compatibility is claimed for 0.1.6.
 The deliberate build pairing is **BTCPay v2.5.0 ↔ .NET SDK 10.0.405 / runtime 10.0.16**, matching the SDK image in
 that release's `Dockerfile` and its `net10.0` target. `global.json` disables SDK roll-forward.
 When upgrading, update the submodule pin, `global.json` (from the new host Dockerfile), dependency
