@@ -3,7 +3,7 @@ FROM node:24.22.3-bookworm-slim AS signer
 WORKDIR /signer
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY signer.mjs wallet.mjs ./
+COPY signer.mjs wallet.mjs sweep.mjs ./
 
 FROM btcpayserver/btcpayserver:2.4.7
 COPY --from=signer /usr/local/bin/node /usr/local/bin/node

@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 
 const input = [];
 for await (const chunk of process.stdin) input.push(chunk);
-const { operation, environmentId, token, wallet } = JSON.parse(Buffer.concat(input));
+const command = JSON.parse(Buffer.concat(input));
+const { operation, environmentId, token, wallet } = command;
 assert.equal(process.argv.length, 2);
 assert.equal(process.env.HOME, undefined);
-assert.equal(environmentId, '00000000-0000-4000-8000-000000000001');
+if (!['sweepQuote', 'sweepTrack'].includes(operation)) assert.equal(environmentId, '00000000-0000-4000-8000-000000000001');
 const nominalToken = 'fixture-wallet-token-not-a-credential';
 const mockWallet = {
   environmentId,
@@ -18,7 +19,18 @@ const mockWallet = {
   },
   externalServerKeyShares: [{ secretShare: 'fixture-only-not-a-real-share' }]
 };
-if (operation === 'create') {
+if (operation === 'sweepQuote') {
+  assert.equal(command.source, '11111111111111111111111111111112');
+  process.stdout.write(JSON.stringify({ availableAtomic: '2000000', solLamports: '10000000', feeLamports: '5000', rentLamports: '2039280' }));
+} else if (operation === 'sweepSign') {
+  assert.deepEqual(wallet, mockWallet);
+  assert.equal(token, nominalToken);
+  assert.equal(command.amount, '1000001');
+  process.stdout.write(JSON.stringify({ signature: 'fixture-public-sweep-signature', transaction: 'fixture-public-signed-transaction' }));
+} else if (operation === 'sweepTrack') {
+  assert.equal(command.signed.signature, 'fixture-public-sweep-signature');
+  process.stdout.write(JSON.stringify('Pending'));
+} else if (operation === 'create') {
   assert.equal(token, nominalToken);
   process.stdout.write(JSON.stringify(mockWallet));
 } else {

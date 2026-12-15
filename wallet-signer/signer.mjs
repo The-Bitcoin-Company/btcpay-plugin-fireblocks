@@ -18,9 +18,10 @@ try {
     if (length > 256 * 1024) throw new Error('Request too large');
     chunks.push(chunk);
   }
-  const { operation, environmentId, token, wallet } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const command = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const { operation, environmentId, token, wallet } = command;
   const client = new DynamicSvmWalletClient({
-    environmentId: operation === 'probe' ? '00000000-0000-4000-8000-000000000001' : environmentId,
+    environmentId: ['probe', 'sweepQuote', 'sweepTrack'].includes(operation) ? '00000000-0000-4000-8000-000000000001' : environmentId,
     debug: false,
     errorLogging: false
   });
@@ -28,6 +29,28 @@ try {
   if (operation === 'probe') {
     if (typeof client.signMessage !== 'function' || typeof client.fetchWalletMetadata !== 'function') throw new Error('SDK unavailable');
     result = true;
+  } else if (['sweepQuote', 'sweepSign', 'sweepTrack'].includes(operation)) {
+    const { MAINNET, connectionFor, prepareSweep, signSweep, reconcileSweep } = await import('./sweep.mjs');
+    const connection = connectionFor(MAINNET);
+    try {
+      if (operation === 'sweepTrack') result = await reconcileSweep(connection, MAINNET, command.signed);
+      else if (operation === 'sweepQuote') result = (await prepareSweep(connection, MAINNET, command.source, command.recipient, command.amount)).quote;
+      else {
+        const proof = await runWalletOperation(client, { operation: 'prove', environmentId, token, wallet },
+          (pubkey, share) => new Ed25519KeygenResult(pubkey, share));
+        if (proof !== true) result = proof;
+        else {
+          if (wallet.walletMetadata.accountAddress !== command.source) throw new Error('WALLET_IDENTITY');
+          const shares = wallet.externalServerKeyShares.map(({ pubkey, secretShare }) =>
+            new Ed25519KeygenResult(Uint8Array.from(Buffer.from(pubkey, 'base64')), secretShare));
+          result = await signSweep(connection, MAINNET, command, transaction => client.signTransaction({
+            walletMetadata: wallet.walletMetadata, externalServerKeyShares: shares, transaction, chainId: '101', sponsor: false
+          }));
+        }
+      }
+    } catch (error) {
+      result = { error: ['SWEEP_RECIPIENT', 'SWEEP_FUNDS'].includes(error?.message) ? error.message : 'WALLET_SIGNER' };
+    }
   } else {
     if ((operation !== 'create' && operation !== 'prove') ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(environmentId) || typeof token !== 'string' || !token) {

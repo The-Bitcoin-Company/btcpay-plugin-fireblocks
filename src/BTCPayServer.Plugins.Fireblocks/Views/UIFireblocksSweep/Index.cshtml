@@ -1,0 +1,78 @@
+@using System.Globalization
+@using BTCPayServer.Plugins.Fireblocks.Wallets
+@model SweepPage
+@{
+    ViewData.SetLayoutModel(new LayoutModel("Fireblocks", "Fireblocks Flow").SetCategory(WellKnownCategories.Store));
+    Layout = "_Layout";
+    ViewData["Title"] = "Manual Solana USDC sweeps";
+    var storeId = Context.Request.RouteValues["storeId"]?.ToString();
+    string Usdc(ulong atomic) => (atomic / 1_000_000m).ToString("0.000000", CultureInfo.InvariantCulture);
+    string Sol(ulong lamports) => (lamports / 1_000_000_000m).ToString("0.000000000", CultureInfo.InvariantCulture);
+}
+<h2>@ViewData["Title"]</h2>
+<a asp-controller="UIFireblocks" asp-action="Configure" asp-route-storeId="@storeId">Back to Fireblocks settings</a>
+@if (TempData["SweepError"] is string error) { <p class="alert alert-danger" role="alert">@error</p> }
+@if (TempData["SweepMessage"] is string message) { <p class="alert alert-info" role="status">@message</p> }
+<p><strong>Solana mainnet · official USDC · 6 decimals</strong></p>
+<p class="alert alert-warning">This is a pooled wallet balance, potentially including receipts from other stores. Sweeping does not change checkout or any invoice/payment accounting. Keep enough SOL for fees. Never send a replacement while a signature is unresolved.</p>
+<p class="text-warning">After recovery from another installation, reconcile every old outgoing signature and permanently retire the old signing host before using this page. Recovery files contain no sweep history; locks coordinate only hosts sharing this database. Never sign for this wallet from independent installations concurrently.</p>
+@if (Model.CanSpend)
+{
+    <p>Active source: <code>@Model.Source</code></p>
+    <form method="post" asp-action="Recipient" asp-route-storeId="@storeId" class="mb-3">
+        <label for="sweep-recipient" class="form-label">One sweep-to Solana wallet (separate from Flow receiving address)</label>
+        <input id="sweep-recipient" class="form-control" name="address" value="@Model.Recipient?.Address" required maxlength="44" />
+        <button type="submit" class="btn btn-secondary mt-2">Save recipient only</button>
+    </form>
+    @if (Model.Recipient is not null && !Model.History.Any(r => r.State == "Pending"))
+    {
+        <form method="post" asp-action="Review" asp-route-storeId="@storeId" class="mb-3">
+            <label for="sweep-amount" class="form-label">USDC amount (up to 6 decimals)</label>
+            <input id="sweep-amount" class="form-control" name="amount" inputmode="decimal" required />
+            <button type="submit" class="btn btn-primary mt-2">Review sweep</button>
+        </form>
+    }
+    @if (Model.Review is { } review)
+    {
+        <section class="card p-3 mb-3" aria-labelledby="review-heading">
+            <h3 id="review-heading">Review transfer</h3>
+            <dl>
+                <dt>Source</dt><dd><code>@review.Source</code></dd>
+                <dt>Exact recipient</dt><dd><code>@review.Recipient</code></dd>
+                <dt>Network / asset</dt><dd>Solana mainnet / USDC (EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v, 6 decimals)</dd>
+                <dt>Available USDC (source associated token account)</dt><dd>@Usdc(review.Quote.AvailableAtomic) USDC</dd>
+                <dt>Chosen amount</dt><dd>@Usdc(review.AmountAtomic) USDC</dd>
+                <dt>SOL fee balance</dt><dd>@Sol(review.Quote.SolLamports) SOL</dd>
+                <dt>Estimated transaction fee</dt><dd>@Sol(review.Quote.FeeLamports) SOL</dd>
+                <dt>Recipient token-account creation</dt><dd>@Sol(review.Quote.RentLamports) SOL</dd>
+                <dt>Review expires (UTC)</dt><dd>@review.ExpiresAt.UtcDateTime.ToString("u")</dd>
+            </dl>
+            <p>Balances and fees are revalidated at confirmation. Increased fees require another review.</p>
+            <form method="post" asp-action="Confirm" asp-route-storeId="@storeId">
+                <input type="hidden" name="reviewId" value="@review.Id" />
+                <label><input type="checkbox" name="confirmed" value="true" required /> I confirm this exact manual USDC transfer.</label>
+                <button type="submit" class="btn btn-danger">Confirm and submit</button>
+            </form>
+        </section>
+    }
+}
+else
+{
+    <p>Spending requires this store's own active signer on Solana mainnet. Pasting a receiving address does not grant authority. Base Sepolia supports checkout only.</p>
+}
+<h3>Transaction history</h3>
+<p>Pending is not success or failure. Track checks finality and may replay only the identical signed transaction. Unknown or expired signatures remain blocked until verified; ask the server administrator to investigate RPC access rather than manually clearing history.</p>
+@foreach (var record in Model.History.Reverse())
+{
+    <article class="card p-3 mb-2">
+        <p><strong>@(record.State == "Pending" ? "Pending reconciliation" : record.State == "Succeeded" ? "Verified success (finalized)" : "Verified failure (finalized)")</strong> · @record.CreatedAt.UtcDateTime.ToString("u")</p>
+        <p>Solana mainnet · @Usdc(record.AmountAtomic) USDC<br />Source: <code>@record.Source</code><br />Recipient: <code>@record.Recipient</code><br />Signature: <code>@record.Signature</code></p>
+        @if (record.State == "Pending")
+        {
+            <form method="post" asp-action="Track" asp-route-storeId="@storeId">
+                <input type="hidden" name="id" value="@record.Id" />
+                <button type="submit" class="btn btn-secondary">Track original signature</button>
+            </form>
+        }
+    </article>
+}

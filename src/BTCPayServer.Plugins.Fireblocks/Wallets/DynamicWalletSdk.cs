@@ -12,7 +12,7 @@ public interface IDynamicWalletSdk
     Task VerifyAsync(WalletRecoveryData wallet, string environment, string token, CancellationToken cancellationToken);
 }
 
-public sealed class DynamicWalletSdk : IDynamicWalletSdk
+public sealed class DynamicWalletSdk : IDynamicWalletSdk, ISolanaSweepGateway
 {
     private const string SignerPath = "/opt/btcpay-fireblocks-wallet/signer.mjs";
     private const int MaxReplyBytes = WalletRecoveryPackage.MaxBytes;
@@ -27,6 +27,17 @@ public sealed class DynamicWalletSdk : IDynamicWalletSdk
         if (!await InvokeAsync<bool>(new { operation = "prove", environmentId = environment, token, wallet }, cancellationToken))
             throw new WalletSetupException(UnexpectedReply);
     }
+
+    public Task<SweepQuote> QuoteAsync(string source, string recipient, ulong amount, CancellationToken cancellationToken) =>
+        InvokeAsync<SweepQuote>(new { operation = "sweepQuote", source, recipient, amount = amount.ToString(System.Globalization.CultureInfo.InvariantCulture) }, cancellationToken);
+
+    public Task<SignedSweep> SignAsync(WalletSigningAccess access, string recipient, ulong amount, ulong maxFee, CancellationToken cancellationToken) =>
+        InvokeAsync<SignedSweep>(new { operation = "sweepSign", environmentId = access.Wallet.EnvironmentId, token = access.Token,
+            wallet = access.Wallet, source = access.Address, recipient, amount = amount.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            maxFee = maxFee.ToString(System.Globalization.CultureInfo.InvariantCulture) }, cancellationToken);
+
+    public Task<string> ReconcileAsync(SignedSweep signed, CancellationToken cancellationToken) =>
+        InvokeAsync<string>(new { operation = "sweepTrack", signed }, cancellationToken);
 
     private async Task<T> InvokeAsync<T>(object command, CancellationToken cancellationToken)
     {
@@ -101,6 +112,8 @@ public sealed class DynamicWalletSdk : IDynamicWalletSdk
                 throw new WalletSetupException(UnexpectedReply);
             throw new WalletSetupException(error.GetString() switch
             {
+                "SWEEP_RECIPIENT" => "The recipient must be an ordinary Solana wallet with a valid USDC token account (or no token account yet).",
+                "SWEEP_FUNDS" => "Insufficient USDC or SOL, or estimated fees increased. Review the sweep again.",
                 "WALLET_AUTH" => "[WALLET_AUTH] The wallet token could not authenticate with Dynamic. Verify the dedicated token and selected environment.",
                 "WALLET_LOOKUP" => "[WALLET_LOOKUP] The signer could not look up the wallet in Dynamic. Check the selected environment and wallet access.",
                 "WALLET_IDENTITY" => "[WALLET_IDENTITY] The wallet identity could not be matched. Verify the original recovery file and selected environment.",

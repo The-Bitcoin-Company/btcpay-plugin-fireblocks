@@ -14,6 +14,8 @@ public sealed record StoreWalletStatus(bool SignerInstalled, string? BindingId, 
     public bool HasLocalSetup => BindingId is not null;
 }
 
+public sealed record WalletSigningAccess(string BindingId, string Address, WalletRecoveryData Wallet, string Token);
+
 public sealed class StoreWalletService(ApplicationDbContextFactory stores, IFireblocksStoreGuard guard,
     IDataProtectionProvider protection, IDynamicWalletSdk sdk)
 {
@@ -71,10 +73,11 @@ public sealed class StoreWalletService(ApplicationDbContextFactory stores, IFire
         // The slow provider proof is outside store admission. Revalidate under
         // the reset/write lock before making any local change.
         await using var storeLease = await guard.LockAsync(storeId, cancellationToken, exclusive: true);
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(address)));
-        await using var walletLease = await guard.LockAsync("server-wallet:" + fingerprint, cancellationToken, exclusive: true);
+        var fingerprint = Fingerprint(address);
+        await using var walletLease = await guard.LockAsync(WalletLockKey(address), cancellationToken, exclusive: true);
         await using var write = stores.CreateContext();
         await RequireUnoccupiedSolanaStoreAsync(write, storeId, setupId, token!, cancellationToken);
+        await SweepJournal.AssertWalletResolvedAsync(write, address, cancellationToken);
         var matching = await write.StoreSettings.FromSqlInterpolated($"""
             SELECT * FROM "StoreSettings" WHERE "Name" = {SettingName} AND "Value"->>'fingerprint' = {fingerprint}
             """).AnyAsync(cancellationToken);
@@ -100,8 +103,7 @@ public sealed class StoreWalletService(ApplicationDbContextFactory stores, IFire
         var row = await FindAsync(context, storeId, cancellationToken);
         if (row is null || JsonSerializer.Deserialize<WalletBinding>(row.Value, WalletRecoveryPackage.Json)?.Id != bindingId)
             throw new WalletSetupException("The wallet setup changed. Reload this store's settings before clearing.");
-        // Future sweep submissions must add their durable unresolved guard here
-        // and to network reset, under this same exclusive admission lease.
+        await SweepJournal.AssertResolvedAsync(context, storeId, cancellationToken);
         var legacy = await context.StoreSettings.SingleOrDefaultAsync(s => s.StoreId == storeId && s.Name == LegacySweepSetting, cancellationToken);
         try { FireblocksStoreGuard.ReadReconciledRecords(legacy?.Value); }
         catch (InvalidOperationException)
@@ -109,7 +111,43 @@ public sealed class StoreWalletService(ApplicationDbContextFactory stores, IFire
             throw new WalletSetupException("Clear is blocked while a legacy transfer still needs reconciliation.");
         }
         context.StoreSettings.Remove(row);
+        var sweepSetup = await context.StoreSettings.Where(s => s.StoreId == storeId &&
+            (s.Name == SweepJournal.RecipientKey || s.Name == SweepJournal.ReviewKey)).ToListAsync(cancellationToken);
+        context.StoreSettings.RemoveRange(sweepSetup);
         await context.SaveChangesAsync(cancellationToken);
+    }
+
+    public static string WalletLockKey(string address) => "server-wallet:" + Fingerprint(address);
+    private static string Fingerprint(string address) => Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(address)));
+
+    public async Task<bool> IsSolanaStoreAsync(string storeId, CancellationToken ct)
+    {
+        await using var db = stores.CreateContext();
+        var store = await db.Stores.AsNoTracking().SingleOrDefaultAsync(s => s.Id == storeId, ct);
+        if (store is null) return false;
+        var token = store.GetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod);
+        return token is null || !FireblocksStoreConfig.Parse(token, Newtonsoft.Json.JsonSerializer.CreateDefault()).UseBaseSepoliaTestnet;
+    }
+
+    // Caller holds exclusive store admission for the full execution. Public
+    // settlement addresses never participate in resolving signing authority.
+    public async Task<WalletSigningAccess> GetSigningAccessAsync(string storeId, CancellationToken ct)
+    {
+        if (!await IsSolanaStoreAsync(storeId, ct))
+            throw new WalletSetupException("Sweeps are available only on Solana mainnet, not Base Sepolia.");
+        if (!sdk.IsInstalled) throw new WalletSetupException("The optional wallet signer is not installed.");
+        await using var db = stores.CreateContext();
+        var row = await FindAsync(db, storeId, ct) ?? throw new WalletSetupException("This store has no active signer. A receiving address does not confer spending authority.");
+        try
+        {
+            var binding = JsonSerializer.Deserialize<WalletBinding>(row.Value, WalletRecoveryPackage.Json)!;
+            var state = Unprotect(storeId, binding);
+            return new(binding.Id, state.Wallet.Validate(state.Wallet.EnvironmentId!), state.Wallet, state.Token);
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or FormatException)
+        {
+            throw new WalletSetupException("Local signing state is unreadable. Restore the wallet before spending.");
+        }
     }
 
     private static async Task RequireUnoccupiedSolanaStoreAsync(ApplicationDbContext context, string storeId,

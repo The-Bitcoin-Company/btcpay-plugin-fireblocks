@@ -4,3 +4,4 @@
 !package-lock.json
 !signer.mjs
 !wallet.mjs
+!sweep.mjs

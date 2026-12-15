@@ -1,6 +1,7 @@
 Resources/fireblocks.svg
 Views/UIFireblocks/Configure.cshtml
 Views/UIFireblocks/_ServerWallet.cshtml
+Views/UIFireblocksSweep/Index.cshtml
 Views/Shared/Fireblocks/FireblocksMethodCheckout.cshtml
 Views/Shared/Fireblocks/NavExtension.cshtml
 Views/_ViewImports.cshtml

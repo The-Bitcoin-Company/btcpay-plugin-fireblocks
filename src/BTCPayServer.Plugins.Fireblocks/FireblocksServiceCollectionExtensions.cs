@@ -23,6 +23,8 @@ public static class FireblocksServiceCollectionExtensions
         services.TryAddSingleton<IFireblocksStoreGuard, FireblocksStoreGuard>();
         services.TryAddSingleton<IDynamicWalletSdk, DynamicWalletSdk>();
         services.TryAddSingleton<StoreWalletService>();
+        services.TryAddSingleton<ISolanaSweepGateway, DynamicWalletSdk>();
+        services.TryAddSingleton<SolanaSweepService>();
         services.AddTransient<FireblocksStoreMutationFilter>();
         services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
             options.Filters.AddService<FireblocksStoreMutationFilter>());
