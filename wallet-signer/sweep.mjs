@@ -43,8 +43,10 @@ export async function prepareSweep(connection, policy, source, recipient, amount
   const lamports = await connection.getBalance(from, 'finalized');
   const latest = await connection.getLatestBlockhash('finalized');
   const transaction = new Transaction({ feePayer: from, blockhash: latest.blockhash, lastValidBlockHeight: latest.lastValidBlockHeight });
-  // Idempotent ATA creation remains safe if another actor creates it after review.
-  transaction.add(new TransactionInstruction({ programId: associated, data: Buffer.from([1]), keys: [
+  // Create only when quoted as missing. If an existing ATA is closed after
+  // signing, fail the transfer rather than charge unreviewed creation rent.
+  // Idempotency handles another actor creating a missing ATA before execution.
+  if (!recipientInfo) transaction.add(new TransactionInstruction({ programId: associated, data: Buffer.from([1]), keys: [
     { pubkey: from, isSigner: true, isWritable: true }, { pubkey: recipientAta, isSigner: false, isWritable: true },
     { pubkey: to, isSigner: false, isWritable: false }, { pubkey: mint, isSigner: false, isWritable: false },
     { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }, { pubkey: token, isSigner: false, isWritable: false }
@@ -84,6 +86,10 @@ export async function reconcileSweep(connection, policy, signed) {
   // Sending the same bytes is idempotent on Solana. Expired/unknown signatures
   // stay Pending rather than treating an RPC's absence as proof of nonpayment.
   if (!status) {
+    const validity = await connection.isBlockhashValid(transaction.recentBlockhash, { commitment: 'finalized' });
+    // Expiry prevents a future landing but does not prove a past payment was
+    // absent from a pruned/history-incomplete RPC. Never unlock on null alone.
+    if (!validity.value) return 'Pending';
     try {
       const returned = await connection.sendRawTransaction(bytes, { skipPreflight: false, preflightCommitment: 'finalized', maxRetries: 0 });
       require(returned === signed.signature, 'WALLET_VERIFY');

@@ -78,6 +78,7 @@
         </details>
         <details>
             <summary>Activate or restore wallet</summary>
+            <p class="text-warning">Moving from another installation? First reconcile every old outgoing signature and permanently stop/retire its signing setup. A recovery file does not include pending sweep history, and separate databases cannot lock each other. Never run two installations signing for the same wallet.</p>
             <form method="post" enctype="multipart/form-data" asp-controller="UIFireblocksWallet" asp-action="Activate" asp-route-storeId="@storeId">
                 <input type="hidden" name="setupId" value="@Model.SetupId" />
                 <div class="form-group">

@@ -12,12 +12,15 @@ function fixture() {
   const mint = Buffer.alloc(82); mint[44] = 6; mint[45] = 1;
   let calls = 0;
   return {
-    genesis: MAINNET.genesis, sol: 10_000_000, available: data, calls: [], status: null, throws: false,
+    genesis: MAINNET.genesis, sol: 10_000_000, available: data, calls: [], status: null, throws: false, recipientExists: false,
     async getGenesisHash() { return this.genesis; },
     async getAccountInfo(key) {
       if (key.equals(recipient)) return { owner: SystemProgram.programId, executable: false, data: Buffer.alloc(0) };
       if (key.toBase58() === MAINNET.mint) return { owner: token, data: mint };
-      return calls++ % 2 === 0 ? { owner: token, data: this.available, executable: false } : null;
+      if (calls++ % 2 === 0) return { owner: token, data: this.available, executable: false };
+      if (!this.recipientExists) return null;
+      const received = Buffer.from(this.available); recipient.toBuffer().copy(received, 32);
+      return { owner: token, data: received, executable: false };
     },
     async getMinimumBalanceForRentExemption() { return 2039280; },
     async getBalance() { return this.sol; },
@@ -25,6 +28,7 @@ function fixture() {
     async getFeeForMessage() { return { value: 5000 }; },
     async simulateTransaction() { return { value: { err: null } }; },
     async getSignatureStatuses() { return { value: [this.status] }; },
+    async isBlockhashValid() { return { value: true }; },
     async sendRawTransaction(bytes) { this.calls.push(Buffer.from(bytes)); if (this.throws) throw new Error('lost response'); return bs58.encode(Transaction.from(bytes).signature); }
   };
 }
@@ -42,6 +46,14 @@ test('fixed mainnet mint, transferChecked amount/decimals and rent-inclusive quo
   assert.equal(tx.instructions[1].data.readBigUInt64LE(1), 1000001n); assert.equal(tx.instructions[1].data[9], 6);
   assert.equal(tx.instructions[1].keys[1].pubkey.toBase58(), MAINNET.mint);
   assert.equal(rpc.calls.length, 0);
+});
+
+test('existing recipient ATA does not authorize creation rent if closed after signing', async () => {
+  const rpc = fixture(); rpc.recipientExists = true;
+  const signed = await signSweep(rpc, MAINNET, { ...command, maxFee: '5000' }, sign);
+  const tx = Transaction.from(Buffer.from(signed.transaction, 'base64'));
+  assert.equal(tx.instructions.length, 1);
+  assert.equal(tx.instructions[0].data[0], 12); // transfer only; no create-account instruction
 });
 
 test('wrong cluster, off-curve recipient, insufficient USDC/SOL and changed fees fail before signing', async () => {
@@ -65,6 +77,10 @@ test('lost response and restart replay only the same signature; only finalized s
   rpc.throws = false;
   assert.equal(await reconcileSweep(rpc, MAINNET, JSON.parse(JSON.stringify(signed))), 'Pending');
   assert.equal(rpc.calls.length, 2); assert.deepEqual(rpc.calls[0], rpc.calls[1]);
+  // Expiry plus RPC absence is NOT proof that a payment never happened.
+  rpc.isBlockhashValid = async () => ({ value: false });
+  assert.equal(await reconcileSweep(rpc, MAINNET, signed), 'Pending');
+  assert.equal(rpc.calls.length, 2); // expired bytes are no longer rebroadcast
   rpc.status = { confirmationStatus: 'confirmed', err: null };
   assert.equal(await reconcileSweep(rpc, MAINNET, signed), 'Pending');
   rpc.status = { confirmationStatus: 'finalized', err: null };

@@ -15,6 +15,7 @@
 @if (TempData["SweepMessage"] is string message) { <p class="alert alert-info" role="status">@message</p> }
 <p><strong>Solana mainnet · official USDC · 6 decimals</strong></p>
 <p class="alert alert-warning">This is a pooled wallet balance, potentially including receipts from other stores. Sweeping does not change checkout or any invoice/payment accounting. Keep enough SOL for fees. Never send a replacement while a signature is unresolved.</p>
+<p class="text-warning">After recovery from another installation, reconcile every old outgoing signature and permanently retire the old signing host before using this page. Recovery files contain no sweep history; locks coordinate only hosts sharing this database. Never sign for this wallet from independent installations concurrently.</p>
 @if (Model.CanSpend)
 {
     <p>Active source: <code>@Model.Source</code></p>

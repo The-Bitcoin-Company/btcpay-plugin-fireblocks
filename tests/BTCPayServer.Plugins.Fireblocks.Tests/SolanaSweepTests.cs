@@ -154,20 +154,71 @@ public sealed class SolanaSweepTests(ResetDatabase database) : IClassFixture<Res
         Assert.Equal("Failed", Assert.Single((await service.GetAsync(store)).History).State);
     }
 
-    private async Task<string> Seed(bool testnet = false)
+    [Fact]
+    public async Task ReviewExpiryRejectsAtExactBoundaryAndRequiresFreshReview()
+    {
+        var clock = new Clock(); var store = await Seed(); await Activate(store, Address());
+        var gateway = new Gateway { State = "Succeeded" };
+        var service = new SolanaSweepService(database.Stores, guard, Wallets(), gateway, clock);
+        await service.SaveRecipientAsync(store, Address());
+        var expired = await service.ReviewAsync(store, "1");
+        clock.UtcNow = expired.ExpiresAt;
+        await Assert.ThrowsAsync<WalletSetupException>(() => service.ConfirmAsync(store, expired.Id, true));
+        Assert.Equal(0, gateway.Signs);
+        var fresh = await service.ReviewAsync(store, "1");
+        clock.UtcNow = fresh.ExpiresAt.AddTicks(-1);
+        Assert.Equal("Succeeded", (await service.ConfirmAsync(store, fresh.Id, true)).State);
+        Assert.Equal(1, gateway.Signs);
+    }
+
+    [Fact]
+    public async Task IndependentRecoveryDoesNotCarryHistoryOrAuthorizeSpendingAndOldHostMustBeRetired()
+    {
+        var store = await Seed(); var source = Address(); await Activate(store, source);
+        var gateway = new Gateway(); var service = Service(gateway);
+        await service.SaveRecipientAsync(store, Address());
+        var review = await service.ReviewAsync(store, "1");
+        await service.ConfirmAsync(store, review.Id, true); // unresolved on original installation
+        var other = await Seed();
+        Assert.Contains("pending", (await Assert.ThrowsAsync<WalletSetupException>(() => Activate(other, source))).Message);
+
+        // A recovery file is signing material, not a distributed journal. A
+        // separate database cannot discover the original host's pending record.
+        // The runbook requires reconciliation and retiring the old installation.
+        using var freshDb = new ResetDatabase();
+        var freshGuard = new FireblocksStoreGuard(freshDb.Stores, freshDb, new HttpContextAccessor());
+        var freshWallet = new StoreWalletService(freshDb.Stores, freshGuard, new EphemeralDataProtectionProvider(), new Sdk());
+        var freshStore = await Seed(db: freshDb);
+        await freshWallet.ActivateAsync(freshStore, null, Env, "fixture-dedicated-wallet-token", Pass, Package(source), default);
+        var freshGateway = new Gateway();
+        var recovered = new SolanaSweepService(freshDb.Stores, freshGuard, freshWallet, freshGateway);
+        var page = await recovered.GetAsync(freshStore);
+        Assert.Equal(source, page.Source); Assert.Null(page.Recipient); Assert.Null(page.Review); Assert.Empty(page.History);
+        await Assert.ThrowsAsync<WalletSetupException>(() => recovered.ConfirmAsync(freshStore, review.Id, true));
+        Assert.Equal(0, freshGateway.Signs);
+        await Assert.ThrowsAsync<WalletSetupException>(() => service.ReviewAsync(store, "1"));
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+
+    private async Task<string> Seed(bool testnet = false, ResetDatabase? db = null)
     {
         var store = new StoreData { Id = Guid.NewGuid().ToString("N"), StoreName = "sweep fixture", StoreWebsite = "", DerivationStrategies = "{}", StoreBlob = "{}" };
         if (testnet) store.SetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod,
             new FireblocksStoreConfig { UseBaseSepoliaTestnet = true }.ToStorageToken(Newtonsoft.Json.JsonSerializer.CreateDefault()));
-        await using var db = database.Stores.CreateContext(); db.Stores.Add(store); await db.SaveChangesAsync(); return store.Id;
+        await using var context = (db ?? database).Stores.CreateContext(); context.Stores.Add(store); await context.SaveChangesAsync(); return store.Id;
     }
-    private Task Activate(string store, string address, string? setup = null) => Wallets().ActivateAsync(store, setup, Env, "fixture-dedicated-wallet-token", Pass,
-        WalletRecoveryPackage.Encrypt(new WalletRecoveryData
+    private Task Activate(string store, string address, string? setup = null) => Wallets().ActivateAsync(store, setup, Env, "fixture-dedicated-wallet-token", Pass, Package(address), default);
+    private static byte[] Package(string address) => WalletRecoveryPackage.Encrypt(new WalletRecoveryData
         {
             EnvironmentId = Env,
             WalletMetadata = JsonSerializer.SerializeToElement(new { accountAddress = address, chainName = "SVM", walletId = "fixture", thresholdSignatureScheme = "TWO_OF_TWO", externalServerKeySharesBackupInfo = new { } }),
             ExternalServerKeyShares = JsonSerializer.SerializeToElement(new[] { new { secretShare = "fixture" } })
-        }, Pass), default);
+        }, Pass);
     private sealed class Sdk : IDynamicWalletSdk
     {
         public bool IsInstalled => true;
