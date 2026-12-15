@@ -3,6 +3,7 @@ using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Data;
 using BTCPayServer.Plugins.Fireblocks.Flow;
 using BTCPayServer.Plugins.Fireblocks.Payments;
+using BTCPayServer.Plugins.Fireblocks.Wallets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -20,6 +21,8 @@ public static class FireblocksServiceCollectionExtensions
         services.TryAddSingleton<IStoreConfigurationWriter, StoreConfigurationWriter>();
         services.AddHttpContextAccessor();
         services.TryAddSingleton<IFireblocksStoreGuard, FireblocksStoreGuard>();
+        services.TryAddSingleton<IDynamicWalletSdk, DynamicWalletSdk>();
+        services.TryAddSingleton<StoreWalletService>();
         services.AddTransient<FireblocksStoreMutationFilter>();
         services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
             options.Filters.AddService<FireblocksStoreMutationFilter>());

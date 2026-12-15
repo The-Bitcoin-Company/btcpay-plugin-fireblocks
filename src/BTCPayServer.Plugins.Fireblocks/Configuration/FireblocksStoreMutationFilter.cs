@@ -23,7 +23,10 @@ public sealed class FireblocksStoreMutationFilter(IFireblocksStoreGuard guard, S
         var isFireblocksController = context.Controller is UIFireblocksController;
         var isFireblocksPaymentMethod = context.Controller is GreenfieldStorePaymentMethodsController &&
             string.Equals(context.RouteData.Values["paymentMethodId"]?.ToString(), "FIREBLOCKS-FLOW", StringComparison.OrdinalIgnoreCase);
-        if (store is null || HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method))
+        // Wallet actions never write the host store row. The wallet service
+        // acquires exclusive admission for its local writes after remote proof.
+        if (store is null || context.Controller is UIFireblocksWalletController ||
+            HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method))
         {
             await next();
             return;

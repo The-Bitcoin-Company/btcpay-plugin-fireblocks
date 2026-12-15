@@ -5,6 +5,7 @@ using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Data;
 using BTCPayServer.Plugins.Fireblocks.Flow;
 using BTCPayServer.Plugins.Fireblocks.Payments;
+using BTCPayServer.Plugins.Fireblocks.Wallets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
@@ -21,7 +22,8 @@ public sealed class UIFireblocksController(
     IConfiguration configuration,
     IFireblocksStoreGuard? storeGuard = null,
     IFlowReconciliationService? reconciliation = null,
-    IFlowPaymentAttemptRepository? attempts = null) : Controller
+    IFlowPaymentAttemptRepository? attempts = null,
+    StoreWalletService? wallets = null) : Controller
 {
     // External plugin Razor views compile under /Views, not the host's area path.
     private const string ConfigureView = "/Views/UIFireblocks/Configure.cshtml";
@@ -56,6 +58,9 @@ public sealed class UIFireblocksController(
         config.PreserveCredential(previous);
         if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
             ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), networkError);
+        else if (config.UseBaseSepoliaTestnet && previous is null && wallets is not null &&
+            await wallets.HasSetupAsync(CurrentStore.Id, HttpContext.RequestAborted))
+            ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), StoreWalletService.NetworkChangeError);
         foreach (var error in config.Validate(FlowEndpointSecurity.AllowLocalEndpoints(configuration)))
             ModelState.AddModelError(error.Field, error.Message);
         if (!ModelState.IsValid)
@@ -68,9 +73,7 @@ public sealed class UIFireblocksController(
             model.HasApiCredential = !string.IsNullOrEmpty(config.ApiCredential);
             model.WebhookSecret = string.Empty;
             model.HasWebhookSecret = !string.IsNullOrEmpty(config.WebhookSecret);
-            model.ResetStatus = storeGuard is null ? FireblocksResetStatus.Empty :
-                await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
-            return View(ConfigureView, model);
+            return await SettingsView(config, model);
         }
 
         CurrentStore.SetPaymentMethodConfig(handler.PaymentMethodId, config.ToStorageToken(handler.Serializer));
@@ -115,11 +118,14 @@ public sealed class UIFireblocksController(
         return RedirectToAction(nameof(Configure), new { storeId = CurrentStore.Id });
     }
 
-    private async Task<ViewResult> SettingsView(FireblocksStoreConfig config)
+    private async Task<ViewResult> SettingsView(FireblocksStoreConfig config, FireblocksStoreConfigViewModel? model = null)
     {
-        var model = ToViewModel(config, CurrentStore);
+        model ??= ToViewModel(config, CurrentStore);
         model.ResetStatus = storeGuard is null ? FireblocksResetStatus.Empty :
             await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
+        model.SetupId = config.SetupId;
+        if (wallets is not null)
+            model.Wallet = await wallets.GetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
         return View(ConfigureView, model);
     }
 

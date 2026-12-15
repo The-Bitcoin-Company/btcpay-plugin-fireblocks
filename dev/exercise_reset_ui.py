@@ -10,6 +10,7 @@ import base64
 import json
 import subprocess
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -21,6 +22,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("fixture_root")
 parser.add_argument("port", type=int)
+parser.add_argument("--wallet", action="store_true")
 args = parser.parse_args()
 ROOT = str(Path(args.fixture_root).resolve())
 assert (
@@ -166,8 +168,154 @@ page, url = post(
 assert "/login" not in urllib.parse.urlsplit(url).path, "Cookie authentication failed"
 a = api("POST", "/api/v1/stores", {"name": "Reset UI A"})["id"]
 b = api("POST", "/api/v1/stores", {"name": "Reset UI B"})["id"]
+if args.wallet:
+    wallet_url = f"/stores/{a}/fireblocks"
+    wallet_fields = {
+        "walletEnvironment": "00000000-0000-4000-8000-000000000001",
+        "walletToken": "fixture-wallet-token-not-a-credential",
+        "recoveryPassphrase": "fixture passphrase not a credential",
+    }
+    address = "11111111111111111111111111111112"
+    inactive = get(wallet_url)
+    assert "Use as Flow settlement address" not in inactive
+    assert form(inactive, "/fireblocks")["fields"]["Enabled"] == "false"
+    generate = form(inactive, "/wallet/generate")
+    with http.open(urllib.request.Request(
+        BASE + generate["action"], data=urllib.parse.urlencode(generate["fields"] | wallet_fields).encode(), method="POST"
+    )) as download:
+        backup = download.read()
+        assert backup.startswith(b"FBWALLET\x01")
+        assert "no-store" in download.headers["Cache-Control"]
+        assert "fireblocks-solana-wallet-v1.fbw" in download.headers["Content-Disposition"]
+    assert address.encode() not in backup
+    inactive = get(wallet_url)
+    assert "Active wallet address" not in inactive
+    assert form(inactive, "/fireblocks")["fields"]["SolanaDestinationAddress"] == ""
+
+    def upload(page, fields):
+        activation = form(page, "/wallet/activate")
+        boundary = uuid.uuid4().hex
+        data = bytearray()
+        for name, value in (activation["fields"] | fields).items():
+            if name != "recoveryPackage":
+                data.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        data.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="recoveryPackage"; filename="fixture.fbw"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode())
+        data.extend(backup)
+        data.extend(f"\r\n--{boundary}--\r\n".encode())
+        with http.open(urllib.request.Request(
+            BASE + activation["action"], data=bytes(data), method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )) as response:
+            return response.read().decode()
+
+    rejected = upload(inactive, wallet_fields | {"recoveryPassphrase": "fixture wrong passphrase"})
+    assert "could not be authenticated" in rejected and "Active wallet address" not in rejected
+    rejected_cases = {
+        "fixture-code-WALLET_AUTH": ("WALLET_AUTH", "could not authenticate with Dynamic"),
+        "fixture-code-WALLET_LOOKUP": ("WALLET_LOOKUP", "could not look up the wallet"),
+        "fixture-code-WALLET_IDENTITY": ("WALLET_IDENTITY", "wallet identity could not be matched"),
+        "fixture-code-WALLET_SHARES": ("WALLET_SHARES", "could not reconstruct the recovery shares"),
+        "fixture-code-WALLET_SIGN": ("WALLET_SIGN", "could not sign the challenge"),
+        "fixture-code-WALLET_VERIFY": ("WALLET_VERIFY", "could not verify the returned challenge signature"),
+        "fixture-timeout": ("WALLET_TIMEOUT", "BTCPay stopped waiting"),
+        **dict.fromkeys(("fixture-code-fixture-raw-wallet-output-do-not-leak", "fixture-code-IDENTITY_MASK_7",
+                        "fixture-unexpected-exit", "fixture-malformed-reply", "fixture-extra-field", "fixture-false-proof"),
+                       ("WALLET_SIGNER", "signer could not complete the request")),
+    }
+    for denied_token, (code, message) in rejected_cases.items():
+        rejected = upload(rejected, wallet_fields | {"walletToken": denied_token})
+        assert f"[{code}]" in rejected and message in rejected, code
+        assert "Active wallet address" not in rejected
+        assert form(rejected, "/fireblocks")["fields"]["SolanaDestinationAddress"] == ""
+        assert form(rejected, "/fireblocks")["fields"]["Enabled"] == "false"
+        assert all(value not in rejected for value in (
+            denied_token, wallet_fields["recoveryPassphrase"], "fixture-raw-wallet-output-do-not-leak",
+            "fixture-only-not-a-real-share", "AssertionError", "IDENTITY_MASK_"
+        )), code
+    active = upload(rejected, wallet_fields)
+    existing_binding = form(active, "/wallet/clear")["fields"]["bindingId"]
+    duplicate = upload(inactive, wallet_fields | {"walletToken": "fixture-code-WALLET_VERIFY"})
+    assert "already has a local wallet setup" in duplicate and "[WALLET_VERIFY]" not in duplicate
+    assert form(duplicate, "/wallet/clear")["fields"]["bindingId"] == existing_binding
+    print("PASS: six allowlisted stage messages, caller timeout, generic unknown/malformed/failed-exit fallback, redaction and no replacement of active signer.")
+    assert "Solana wallet active." in active and "Active wallet address" in active and address in active
+    assert "Use as Flow settlement address" in active
+    assert form(active, "/fireblocks")["fields"]["SolanaDestinationAddress"] == ""
+    assert form(active, "/fireblocks")["fields"]["Enabled"] == "false"
+    assert all(value not in active for value in (wallet_fields["walletToken"], wallet_fields["recoveryPassphrase"], "fixture-only-not-a-real-share"))
+    flow_fields = {
+        "Enabled": "true", "UseBaseSepoliaTestnet": "true", "EnvironmentId": "fixture-flow-env",
+        "ApiCredential": "fixture-flow-token", "WebhookSecret": "fixture-flow-webhook-secret",
+        "SolanaDestinationAddress": "0x1111111111111111111111111111111111111111",
+    }
+    rejected, _ = post(form(active, "/fireblocks"), flow_fields)
+    assert "Reset Fireblocks setup and change network before selecting Base Sepolia" in rejected
+    saved, _ = post(form(get(wallet_url), "/fireblocks"), flow_fields | {
+        "UseBaseSepoliaTestnet": "false", "SolanaDestinationAddress": address
+    })
+    assert "Fireblocks Flow settings saved." in saved
+    settings = json.dumps(api("GET", f"/api/v1/stores/{a}/payment-methods/FIREBLOCKS-FLOW?includeConfig=true"))
+    for value in (wallet_fields["walletToken"], "fixture-wallet", "fixture-only-not-a-real-share", "protectedState"):
+        assert value not in settings
+    detached, _ = post(form(saved, "/wallet/clear"), {"confirmed": "true"})
+    assert "Local signing access detached." in detached and "Active wallet address" not in detached
+    assert form(detached, "/fireblocks")["fields"]["SolanaDestinationAddress"] == address
+    assert form(detached, "/fireblocks")["fields"]["Enabled"] == "true"
+    restored = upload(detached, wallet_fields)
+    assert "Solana wallet active." in restored and address in restored and "Active wallet address" in restored
+    assert "Active wallet address" not in get(f"/stores/{b}/fireblocks")
+    print("PASS: disposable installed plugin, real cookie-authenticated generate/download/activate/clear/restore forms, no-cache, no implicit Flow save, Base Sepolia denied, and other store unchanged. Fake signer subprocess only; no external wallet or funds.")
+    raise SystemExit(0)
 configure(a)
 configure(b)
+
+# Verify authorization against real host middleware, not controller doubles.
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+wallet_path = f"/stores/{a}/fireblocks/wallet"
+owner_page = get(f"/stores/{a}/fireblocks")
+assert "optional Dynamic wallet signer is not installed" in owner_page
+assert "Use as Flow settlement address" not in owner_page
+
+
+def denied_wallet_post(opener, path, fields):
+    request = urllib.request.Request(
+        BASE + path, data=urllib.parse.urlencode(fields).encode(), method="POST"
+    )
+    try:
+        opener.open(request).close()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers.get("Location", "")
+    raise AssertionError("Wallet route accepted a denied request")
+
+
+assert denied_wallet_post(http, wallet_path + "/clear", {"confirmed": "true"})[0] == 400
+owner_http, owner_basic = http, basic
+outsider = "fixture-" + uuid.uuid4().hex + "@example.test"
+api("POST", "/api/v1/users", {"email": outsider, "password": password, "isAdministrator": False})
+outsider_cookies = CookieJar()
+http = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(outsider_cookies)
+)
+basic = base64.b64encode(f"{outsider}:{password}".encode()).decode()
+_, outsider_url = post(Forms(get("/login")).forms[0], {"Email": outsider, "Password": password, "Method": "Password"})
+assert "/login" not in urllib.parse.urlsplit(outsider_url).path
+outsider_store = api("POST", "/api/v1/stores", {"name": "Wallet authorization fixture"})["id"]
+csrf = form(get(f"/stores/{outsider_store}/fireblocks"), "/fireblocks")["fields"]["__RequestVerificationToken"]
+no_redirect = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(outsider_cookies), NoRedirect()
+)
+for action in ("generate", "activate", "clear"):
+    code, location = denied_wallet_post(no_redirect, wallet_path + "/" + action, {
+        "__RequestVerificationToken": csrf, "confirmed": "true"
+    })
+    redirect_path = urllib.parse.urlsplit(location).path.lower()
+    assert code in (403, 404) or (code == 302 and redirect_path in ("/errors/403", "/errors/404")), (action, code, redirect_path)
+http, basic = owner_http, owner_basic
+print("PASS: address-only UI without the signer; wallet POST antiforgery and cross-store denial for generate, activate and clear.")
 # Fixture-only expired invoice, seeded in the isolated database. No blockchain
 # backend, hosted link or payer transaction is activated by this exercise.
 invoice = uuid.uuid4().hex

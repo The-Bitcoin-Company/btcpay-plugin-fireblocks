@@ -2,6 +2,7 @@ using BTCPayServer.Data;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Flow;
+using BTCPayServer.Plugins.Fireblocks.Wallets;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -41,7 +42,8 @@ public sealed class FireblocksPaymentMethodHandler(
     IFlowPaymentService paymentService,
     IConfiguration? configuration = null,
     TimeProvider? timeProvider = null,
-    IFlowInvoiceExpiryService? invoiceExpiryService = null) : IPaymentMethodHandler
+    IFlowInvoiceExpiryService? invoiceExpiryService = null,
+    StoreWalletService? wallets = null) : IPaymentMethodHandler
 {
     private readonly bool _allowLocalEndpoints = FlowEndpointSecurity.AllowLocalEndpoints(configuration);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -141,13 +143,16 @@ public sealed class FireblocksPaymentMethodHandler(
 
     object IPaymentMethodHandler.ParsePaymentDetails(JToken details) => ParsePaymentDetails(details);
 
-    public Task ValidatePaymentMethodConfig(PaymentMethodConfigValidationContext validationContext)
+    public async Task ValidatePaymentMethodConfig(PaymentMethodConfigValidationContext validationContext)
     {
         var config = ParsePaymentMethodConfig(validationContext.Config);
         var previous = validationContext.PreviousConfig is null ? null : ParsePaymentMethodConfig(validationContext.PreviousConfig);
         config.PreserveCredential(previous);
         if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
             validationContext.ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), networkError);
+        else if (config.UseBaseSepoliaTestnet && previous is null && wallets is not null &&
+            await wallets.HasSetupAsync(validationContext.Store.Id))
+            validationContext.ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), StoreWalletService.NetworkChangeError);
         foreach (var error in config.Validate(_allowLocalEndpoints))
             validationContext.ModelState.AddModelError(error.Field, error.Message);
 
@@ -155,6 +160,5 @@ public sealed class FireblocksPaymentMethodHandler(
         // ParsePaymentMethodConfig intentionally redacts it again on GET responses.
         validationContext.Config = config.ToStorageToken(Serializer);
         validationContext.StripUnknownProperties = false;
-        return Task.CompletedTask;
     }
 }
