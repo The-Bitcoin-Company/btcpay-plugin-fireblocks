@@ -2,7 +2,7 @@
 
 ## Minimal-safe design
 
-This standalone compatibility release addresses [#40](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/40), not a new feature or activation interface. Inspected plugin baseline `3372a895a825b16d220cc7d179154efcfafe973f`, [#34 / PR #39](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/pull/39), the existing [wallet design](solana-server-wallet.md), [sweep design](manual-solana-sweeps.md), and BTCPay v2.5.0 `95bc38a49989f27b350713f3b170a581c71c7285` (Dockerfile, project dependencies, payment interfaces, checkout, plugin loading and authorization changes).
+This standalone compatibility release addresses [#40](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/issues/40), not a new feature or activation interface. It follows [#34 / PR #39](https://github.com/The-Bitcoin-Company/btcpay-plugin-fireblocks/pull/39) and retains the existing [wallet design](solana-server-wallet.md) and [sweep design](manual-solana-sweeps.md). The host source pin is BTCPay v2.5.0 `95bc38a49989f27b350713f3b170a581c71c7285`.
 
 Use SDK **10.0.405**, with .NET/ASP.NET Core **10.0.16**, and NBXplorer **2.6.24**. Both the gitlink and flake host input must refer to that exact upstream source. The declared host range is **`>=2.5.0 && <2.5.1`**: only the 2.5.0 release is targeted, not untested later patches. 2.4.x operators must remain on **0.1.5** until upgrading BTCPay; 0.1.6 does not claim backward compatibility. Upgrade the host for its security fixes rather than widening an old plugin's dependency check manually.
 
@@ -19,7 +19,7 @@ Complexity budget: reuse the existing build, package verifier and disposable hos
 
 ## Fresh-environment evidence
 
-The release candidate was built against the exact upstream revision above. The implementation is based on `4c2f37318b0a025499d223e9e5ec5ae217e69f41`, with the package-fixture/verification changes in this document's commit. There were no API or Razor compilation repairs: the existing payment integration compiled against 2.5.0 unchanged, then the following installed-host checks were executed. Compilation alone is not the runtime evidence.
+The release candidate was built against the exact upstream revision above. There were no API or Razor compilation repairs: the existing payment integration compiled against 2.5.0 unchanged, then the following installed-host checks were executed. Compilation alone is not the runtime evidence.
 
 Executed on Linux x64 with SDK 10.0.405, .NET/ASP.NET Core 10.0.16 and Node 24.22.3:
 
@@ -56,6 +56,6 @@ Observed default/standard activation and safety outcomes:
 - No live credentials/provider calls, real payments, signing or sweeps. The earlier Dynamic fresh-install recovery, tenant/finality contract and finalized exactly-one devnet transfer gates remain pending. Do not equate mocked host success with real-value/provider acceptance.
 - No visual browser/JavaScript/light-dark-theme check, actual plugin-upload/restart through the administration UI, full NBXplorer 2.6.24/Bitcoin regtest stack exercise, or upgrade of a populated 2.4.7 host database. NBXplorer 2.6.24 is pinned in the harness; node-free fixtures do not verify its chain integration. Back up and test the operator's database upgrade separately.
 - Linux arm64 SDK hashes and package definitions are provided, but no arm64 build/runtime or native signer check was executed.
-- Upstream `BTCPayServer.Common` still directly references `Microsoft.AspNetCore.Mvc.NewtonsoftJson` 10.0.15, producing NU1903 (GHSA-ffhp-5cmr-mj35) during restore/packer build. The actual 2.5.0 host resolves **10.0.16**, and the plugin bundles neither that package nor host assemblies. This PR does not patch upstream source or suppress its warning. Upstream nullable/obsolete/unused-variable build warnings are also unchanged.
+- Upstream `BTCPayServer.Common` transitively restores `Microsoft.AspNetCore.Mvc.NewtonsoftJson` 10.0.15 through `NBXplorer.Client` 5.0.13, producing NU1903 (GHSA-ffhp-5cmr-mj35) during restore/packer build. The actual 2.5.0 host resolves **10.0.16**, and the plugin bundles neither that package nor host assemblies. This PR does not patch upstream source or suppress its warning. Upstream nullable/obsolete/unused-variable build warnings are also unchanged.
 
 Leave the PR for human review; no tag, release publication or deployment is authorized by this evidence.
