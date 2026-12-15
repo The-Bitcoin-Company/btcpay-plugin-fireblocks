@@ -4,6 +4,7 @@ using BTCPayServer.Data;
 using BTCPayServer.Plugins.Fireblocks.Data;
 using BTCPayServer.Plugins.Fireblocks.Flow;
 using BTCPayServer.Plugins.Fireblocks.Payments;
+using BTCPayServer.Plugins.Fireblocks.Wallets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Newtonsoft.Json;
@@ -107,6 +108,8 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
             ReadResolvedCollectionHistory(settings.SingleOrDefault(s => s.Name == "Fireblocks.CollectionVault")?.Value);
         }
         catch (InvalidOperationException exception) { legacyError = exception.Message; }
+        try { await SweepJournal.AssertResolvedAsync(context, storeId, cancellationToken); }
+        catch (WalletSetupException exception) { legacyError = exception.Message; }
         return new(blockers, legacyError);
     }
 
@@ -155,7 +158,7 @@ public sealed class FireblocksStoreGuard(ApplicationDbContextFactory stores,
             foreach (var record in records) archived.Add(record);
             history.Value = archived.ToString(Formatting.None);
         }
-        context.StoreSettings.RemoveRange(settings.Where(s => s.Name != "Fireblocks.TransactionHistory"));
+        context.StoreSettings.RemoveRange(settings.Where(s => s.Name != "Fireblocks.TransactionHistory" && s.Name != SweepJournal.HistoryKey));
         var blank = new FireblocksStoreConfig { UseBaseSepoliaTestnet = testnet, SetupId = Guid.NewGuid().ToString("N") };
         store.SetPaymentMethodConfig(FireblocksPaymentMethodHandler.PaymentMethod, blank.ToStorageToken(JsonSerializer.CreateDefault()));
         var blob = store.GetStoreBlob();
