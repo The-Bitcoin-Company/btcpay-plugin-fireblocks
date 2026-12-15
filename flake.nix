@@ -2,11 +2,11 @@
   description = "BTCPay Server Fireblocks plugin development environment and package";
 
   inputs = {
-    # This revision provides SDK 10.0.403, matching global.json and BTCPay v2.4.7.
+    # SDK 10.0.405 is pinned separately until nixpkgs supplies it (see nix/dotnet-sdk.nix).
     nixpkgs.url = "github:NixOS/nixpkgs/1c89083e451e891152365b799595cf7790a43325";
-    # Keep this revision aligned with the submodules/btcpayserver gitlink (v2.4.7).
+    # Keep this revision aligned with the submodules/btcpayserver gitlink (v2.5.0).
     btcpayserver = {
-      url = "github:btcpayserver/btcpayserver/2868deedd9d911b715fec7306ea9cada36d86bff";
+      url = "github:btcpayserver/btcpayserver/95bc38a49989f27b350713f3b170a581c71c7285";
       flake = false;
     };
   };
@@ -24,12 +24,12 @@
           pkgs = import nixpkgs { inherit system; };
           plugin = pkgs.buildDotnetModule rec {
             pname = pluginName;
-            version = "0.1.5";
+            version = "0.1.6";
             src = self;
 
             projectFile = "src/${pname}/${pname}.csproj";
             nugetDeps = ./nix/deps.json;
-            dotnet-sdk = pkgs.dotnetCorePackages.sdk_10_0;
+            dotnet-sdk = (pkgs.dotnetCorePackages.buildDotnetSdk ./nix/dotnet-sdk.nix).sdk;
             runtimeId = null;
             useAppHost = false;
             executables = [ ];
@@ -80,8 +80,8 @@
               echo "The Nix package version must match the plugin project version" >&2
               exit 1
             fi
-            if [ -e "$pluginDir/BTCPayServer.dll" ]; then
-              echo "The plugin package must not bundle the BTCPay Server assembly" >&2
+            if find "$pluginDir" -type f -iname 'BTCPayServer*.dll' ! -name '${pluginName}.dll' | grep -q .; then
+              echo "The plugin package must not bundle host assemblies" >&2
               exit 1
             fi
             touch "$out"
@@ -95,7 +95,7 @@
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.dotnetCorePackages.sdk_10_0
+              (pkgs.dotnetCorePackages.buildDotnetSdk ./nix/dotnet-sdk.nix).sdk
               pkgs.git
               pkgs.python3
               pkgs.postgresql
@@ -105,7 +105,7 @@
             DOTNET_NOLOGO = "1";
 
             shellHook = ''
-              test "$(dotnet --version)" = "10.0.403"
+              test "$(dotnet --version)" = "10.0.405"
             '';
           };
         });
