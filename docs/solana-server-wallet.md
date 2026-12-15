@@ -1,6 +1,6 @@
 # Optional Solana server wallet (introduced in 0.1.4)
 
-Current release: **0.1.5**, adding [manual Solana USDC sweeps](manual-solana-sweeps.md). The design below records #32's original non-spending scope; install the current matching signer/plugin and use the [canonical configuration reference](../README.md#manual-solana-usdc-sweeps) for the cumulative interface. Historical fixture evidence below is not sweep acceptance.
+Current release candidate: **0.1.6** for BTCPay **2.5.0**; see the [compatibility release notes](release-0.1.6.md). Includes the [manual Solana USDC sweeps](manual-solana-sweeps.md) introduced in 0.1.5. The design below records #32's original non-spending scope; install the current matching signer/plugin and use the [canonical configuration reference](../README.md#manual-solana-usdc-sweeps) for the cumulative interface. Historical fixture evidence below is not sweep acceptance.
 
 ## Minimal-safe design
 
@@ -21,15 +21,15 @@ Staging at `70d4a3c` confirmed that SDK 1.1.97 can return a lowercase Solana loo
 
 ## Install the optional signer
 
-Follow the [configuration reference](../README.md#optional-solana-server-wallet) for all store inputs and actions. Nothing needs to be installed at the host level for address-only Flow. For the optional wallet, use the matching source revision to build the supported Debian/Ubuntu-based BTCPay 2.4.7 image (Linux x64; Dynamic also documents a Linux arm64 native addon, not exercised here):
+Follow the [configuration reference](../README.md#optional-solana-server-wallet) for all store inputs and actions. Nothing needs to be installed at the host level for address-only Flow. For the optional wallet, use the matching source revision to build the supported Debian/Ubuntu-based BTCPay 2.5.0 image (Linux x64; Dynamic also documents a Linux arm64 native addon, not exercised here):
 
 ```sh
-docker build -t fireblocks-wallet-host:0.1.5 wallet-signer
+docker build -t fireblocks-wallet-host:0.1.6 wallet-signer
 printf '%s' '{"operation":"probe"}' | docker run --rm --network none -i \
-  --entrypoint node fireblocks-wallet-host:0.1.5 --tls-min-v1.3 /opt/btcpay-fireblocks-wallet/signer.mjs
+  --entrypoint node fireblocks-wallet-host:0.1.6 --tls-min-v1.3 /opt/btcpay-fireblocks-wallet/signer.mjs
 ```
 
-The probe should return `true` without any credentials or network. Use that image in place of `btcpayserver/btcpayserver:2.4.7` for the BTCPay service only, retaining the normal BTCPay entry point, data volume, database and proxy. Install the `.btcpay` separately through the normal plugin upload. Linux native administrators can install the same locked helper files and `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` output under `/opt/btcpay-fireblocks-wallet`, with Node 24 on the trusted BTCPay service `PATH`. Keep the helper and its dependencies administrator-owned and read-only to untrusted users, and protect the host, TLS ingress, data directory and operator sessions. The helper uses the SDK's default Dynamic HTTPS and MPC relay endpoints; no custom provider URL, CLI credential, socket or inbound port is required. Do not capture wallet request bodies, child process I/O or crash dumps, or enable SDK debug logging.
+The probe should return `true` without any credentials or network. Use that image in place of `btcpayserver/btcpayserver:2.5.0` for the BTCPay service only, retaining the normal BTCPay entry point, data volume, database and proxy. Install the `.btcpay` separately through the normal plugin upload. Linux native administrators can install the same locked helper files and `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` output under `/opt/btcpay-fireblocks-wallet`, with Node 24 on the trusted BTCPay service `PATH`. Keep the helper and its dependencies administrator-owned and read-only to untrusted users, and protect the host, TLS ingress, data directory and operator sessions. The helper uses the SDK's default Dynamic HTTPS and MPC relay endpoints; no custom provider URL, CLI credential, socket or inbound port is required. Do not capture wallet request bodies, child process I/O or crash dumps, or enable SDK debug logging.
 
 ## Recovery and local security
 
@@ -40,6 +40,8 @@ The v1 `.fbw` file uses AES-256-GCM (random 96-bit nonce, 128-bit tag), PBKDF2-H
 The host protects a single database record with BTCPay's ASP.NET Data Protection key ring and a store-and-activation-specific purpose; only a non-secret binding ID and hash of the public address are outside the ciphertext. Keep the installation's key ring separate from database backups and available to authorized replicas. A database-and-key-ring compromise exposes signing material; revoke the dedicated token and contact Dynamic about how to recover from suspected share compromise. Clearing the database row is not erasure of old backups, and does not revoke the provider token or rotate on-chain keys. It removes local signing access and the stored token from current settings. If the host's key ring is lost, the independently encrypted recovery file still works with a new key ring once the old local setup is explicitly cleared.
 
 ## Fresh-environment evidence
+
+The following records the original 0.1.4/0.1.5 checks on 2.4.7. Current 0.1.6 rerun results are in the [release evidence](release-0.1.6.md#fresh-environment-evidence).
 
 - `nix develop --command bash scripts/ci.sh` builds and verifies the installable plugin and runs the credential-free suite. `StoreWalletTests` uses independent socket-only PostgreSQL fixtures and ephemeral Data Protection providers. It exercises failed delivery, malformed/modified/version-incompatible files, wrong passphrase/environment/chain, invalid or reused credentials, proof failure, duplicates, conflicting owners, clear/restore on an independent database and key ring, and guarded reset. Provider creation and proof are mocked in this suite; checkout configuration and persistence are real.
 - `nix develop --command bash scripts/test-reset-ui.sh` starts a loopback-only disposable BTCPay 2.4.7 with temporary HOME/config/state. Observed: owner can configure address-only Flow with the optional helper absent; wrong-store signed-in requests for all three wallet actions are denied, and a missing antiforgery token is rejected. This also exercises the existing reset and Flow fixture reconciliations.

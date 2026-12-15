@@ -1,4 +1,6 @@
-# Manual Solana USDC sweeps (0.1.5)
+# Manual Solana USDC sweeps (introduced in 0.1.5)
+
+Current release candidate: **0.1.6** for BTCPay **2.5.0**. See the [release notes and rerun evidence](release-0.1.6.md). The design and original evidence below remain historical; their outstanding live acceptance gates also apply to 0.1.6.
 
 ## Minimal-safe design
 

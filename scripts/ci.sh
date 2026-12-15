@@ -15,9 +15,15 @@ fi
 # Fail deliberately if a host upgrade leaves the SDK pin behind.
 python3 - <<'PY'
 import json
+import subprocess
 from pathlib import Path
 sdk = json.loads(Path('global.json').read_text())['sdk']['version']
 assert f'dotnet/sdk:{sdk}-' in Path('submodules/btcpayserver/Dockerfile').read_text(), 'SDK pin must match the pinned host Dockerfile'
+assert f'version = "{sdk}";' in Path('nix/dotnet-sdk.nix').read_text(), 'Nix SDK must match global.json'
+lock = json.loads(Path('flake.lock').read_text())['nodes']['btcpayserver']
+revision = subprocess.check_output(['git', '-C', 'submodules/btcpayserver', 'rev-parse', 'HEAD'], text=True).strip()
+assert revision == lock['locked']['rev'] == lock['original']['rev'], 'Host gitlink and flake lock must agree'
+assert f'github:btcpayserver/btcpayserver/{revision}' in Path('flake.nix').read_text(), 'Host flake input must match gitlink'
 PY
 python3 scripts/test_verify_package.py
 python3 -m unittest discover -s dev -p 'test_*.py'

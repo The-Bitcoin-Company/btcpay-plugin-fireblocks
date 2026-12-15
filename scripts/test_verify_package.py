@@ -62,7 +62,11 @@ def main() -> None:
                 assert digest == hashlib.sha256((directory / filename).read_bytes()).hexdigest()
             invalid_packages = [
                 {k: v for k, v in files.items() if not k.endswith(".dll")},
-                {**files, "BTCPayServer.dll": b"host"},
+                *({**files, path: b"host"} for path in (
+                    "BTCPayServer.dll", "BTCPayServer.Abstractions.dll",
+                    "BTCPayServer.Client.dll", "BTCPayServer.Common.dll",
+                    "BTCPayServer.Data.dll", "BTCPayServer.Rating.dll",
+                    "nested/btcpayserver.dll")),
                 {**files, "Views/UIFireblocks/Sweep.cshtml": b"obsolete spending UI"},
                 {**files, "../escape": b"bad"},
                 {k: v for k, v in files.items() if not k.startswith("wwwroot/")},
