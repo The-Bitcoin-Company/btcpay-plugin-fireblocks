@@ -9,7 +9,7 @@ services:
       - ../artifacts/dev-plugin:/output
 
   btcpay:
-    image: btcpayserver/btcpayserver:2.4.7
+    image: btcpayserver/btcpayserver:2.5.0
     restart: unless-stopped
     depends_on:
       plugin-build:
@@ -76,7 +76,7 @@ services:
       - postgres_datadir:/var/lib/postgresql
 
   nbxplorer:
-    image: nicolasdorier/nbxplorer:2.6.20
+    image: nicolasdorier/nbxplorer:2.6.24
     restart: unless-stopped
     depends_on:
       bitcoind:

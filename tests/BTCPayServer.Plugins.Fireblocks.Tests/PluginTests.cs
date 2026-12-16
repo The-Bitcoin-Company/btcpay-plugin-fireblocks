@@ -16,18 +16,24 @@ public class PluginTests
         Assert.Equal("BTCPayServer.Plugins.Fireblocks", plugin.Identifier);
         Assert.Equal(typeof(Plugin).Assembly.GetName().Name, plugin.Identifier);
         Assert.Equal("BTCPay Server Fireblocks", plugin.Name);
-        Assert.Equal(new Version(0, 1, 5), plugin.Version);
+        Assert.Equal(new Version(0, 1, 6), plugin.Version);
         Assert.Contains("hosted payment links", plugin.Description);
         var dependency = Assert.Single(plugin.Dependencies);
         Assert.Equal("BTCPayServer", dependency.Identifier);
-        Assert.Equal(">=2.4.7 && <2.5.0", dependency.Condition);
+        Assert.Equal(">=2.5.0 && <2.6.0", dependency.Condition);
     }
 
     [Theory]
     [InlineData("2.4.6", false)]
-    [InlineData("2.4.7", true)]
-    [InlineData("2.4.8", true)]
-    [InlineData("2.5.0", false)]
+    [InlineData("2.4.7", false)]
+    [InlineData("2.4.99", false)]
+    [InlineData("2.5.0", true)]
+    [InlineData("2.5.0.0", true)]
+    [InlineData("2.5.1", true)]
+    [InlineData("2.5.99", true)]
+    [InlineData("2.6.0", false)]
+    [InlineData("2.6.0.0", false)]
+    [InlineData("3.0.0", false)]
     public void DependencyEnforcesSupportedHostVersions(string version, bool supported)
     {
         var dependency = Assert.Single(new Plugin().Dependencies);

@@ -291,6 +291,10 @@ if args.wallet:
     assert "Confirm and submit" not in after_restore and "Verified success (finalized)" in after_restore
     print("PASS: disposable installed plugin, real cookie-authenticated generate/download/activate/clear/restore forms, no-cache, no implicit Flow save, Base Sepolia denied, and other store unchanged. Fake signer subprocess only; no external wallet or funds.")
     raise SystemExit(0)
+unconfigured = get(f"/stores/{a}/fireblocks")
+assert form(unconfigured, "/fireblocks")["fields"]["Enabled"] == "false"
+assert "optional Dynamic wallet signer is not installed" in unconfigured
+assert "Active wallet address" not in unconfigured
 configure(a)
 configure(b)
 
@@ -334,6 +338,15 @@ csrf = form(get(f"/stores/{outsider_store}/fireblocks"), "/fireblocks")["fields"
 no_redirect = urllib.request.build_opener(
     urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(outsider_cookies), NoRedirect()
 )
+try:
+    no_redirect.open(BASE + f"/stores/{a}/fireblocks").close()
+except urllib.error.HTTPError as error:
+    assert error.code in (403, 404) or (
+        error.code == 302 and urllib.parse.urlsplit(error.headers.get("Location", "")).path.lower()
+        in ("/errors/403", "/errors/404")
+    )
+else:
+    raise AssertionError("Settings page accepted a cross-store request")
 for action in ("generate", "activate", "clear"):
     code, location = denied_wallet_post(no_redirect, wallet_path + "/" + action, {
         "__RequestVerificationToken": csrf, "confirmed": "true"
@@ -505,5 +518,5 @@ for execution, settlement, source_tx, expected_state in [
     )
 provider.shutdown()
 print(
-    "Fixture-only local BTCPay 2.4.7, cookie authentication, antiforgery and actual Razor forms over HTTP. No hosted provider, payer payment, transfer, or production/staging credentials used. This is not a browser automation test."
+    "Fixture-only local BTCPay 2.5.0, cookie authentication, antiforgery and actual Razor forms over HTTP. No hosted provider, payer payment, transfer, or production/staging credentials used. This is not a browser automation test."
 )

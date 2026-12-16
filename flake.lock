@@ -3,17 +3,17 @@
     "btcpayserver": {
       "flake": false,
       "locked": {
-        "lastModified": 1793281174,
-        "narHash": "sha256-8yVWNpxwXE4yDBX0aN2OgJkrJGBfKgj75pFletRtL7E=",
+        "lastModified": 1796914867,
+        "narHash": "sha256-P9yAliCEhMzm4SXaE+Ob8ra8bs25sbOKolaEkneHgpk=",
         "owner": "btcpayserver",
         "repo": "btcpayserver",
-        "rev": "2868deedd9d911b715fec7306ea9cada36d86bff",
+        "rev": "95bc38a49989f27b350713f3b170a581c71c7285",
         "type": "github"
       },
       "original": {
         "owner": "btcpayserver",
         "repo": "btcpayserver",
-        "rev": "2868deedd9d911b715fec7306ea9cada36d86bff",
+        "rev": "95bc38a49989f27b350713f3b170a581c71c7285",
         "type": "github"
       }
     },

@@ -210,6 +210,16 @@ def create_invoice(store_id):
     )
     flow_id = method["additionalData"]["flowId"]
     assert flow_id in flows
+    # Exercise the installed Razor checkout extension, not just JSON/model tests.
+    with http.open(base + f"/i/{created['id']}/FIREBLOCKS-FLOW", timeout=30) as response:
+        checkout = response.read().decode()
+        assert response.status == 200
+        assert 'id="PayWithFireblocksFlow"' in checkout
+        assert "Open hosted Flow payment" in checkout
+        assert "Base Sepolia (84532)" in checkout
+    with http.open(base + "/Resources/fireblocks.svg", timeout=30) as response:
+        assert response.status == 200 and "image/svg+xml" in response.headers["Content-Type"]
+        assert b"<svg" in response.read()
     return created["id"], flow_id
 
 
