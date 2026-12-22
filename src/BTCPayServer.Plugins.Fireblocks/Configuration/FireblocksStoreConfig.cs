@@ -45,13 +45,36 @@ public sealed class FireblocksStoreConfig
     public string SolanaDestinationAddress { get; set; } = string.Empty;
     public int PaymentExpiryMinutes { get; set; } = 15;
 
+    // Selecting a rate alone is not consent to charge. Legacy settings remain off.
+    public bool MerchantFeeEnabled { get; set; }
+    public int MerchantFeeBasisPoints { get; set; } = 20;
+    [JsonIgnore] public decimal MerchantFeePercentage =>
+        MerchantFeeEnabled && !UseBaseSepoliaTestnet ? MerchantFeeBasisPoints / 10000m : 0m;
+
+    public string? MerchantFeeError() => MerchantFeeBasisPoints is < 0 or > 20
+        ? "Merchant fee must be an integer from 0 to 20 basis points (0 disables)."
+        : MerchantFeeEnabled && MerchantFeeBasisPoints > 0 && UseBaseSepoliaTestnet
+            ? "Merchant fees are available only for live Solana USDC links, not Base Sepolia."
+            : null;
+
     // Store opt-in policy. Reconciliation also requires the documented exact
     // risk state 'cleared'; unknown or unsafe states cannot be enabled here.
     public string AcceptedRiskStates { get; set; } = "cleared";
 
-    public static FireblocksStoreConfig Parse(JToken token, JsonSerializer serializer) =>
-        token.ToObject<FireblocksStoreConfig>(serializer)
-        ?? throw new FormatException("Invalid Fireblocks configuration");
+    public static FireblocksStoreConfig Parse(JToken token, JsonSerializer serializer)
+    {
+        // Newtonsoft otherwise rounds fractional JSON numbers when binding an int.
+        // Inspect every case-insensitive match: binding consumes case variants too.
+        if (token is JObject settings)
+        {
+            var feeFields = settings.Properties().Where(property =>
+                property.Name.Equals(nameof(MerchantFeeBasisPoints), StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (feeFields.Length > 1 || feeFields.Any(property => property.Value.Type != JTokenType.Integer))
+                throw new FormatException("Merchant fee basis points must be one unambiguous JSON integer.");
+        }
+        return token.ToObject<FireblocksStoreConfig>(serializer)
+            ?? throw new FormatException("Invalid Fireblocks configuration");
+    }
 
     public JToken ToStorageToken(JsonSerializer serializer)
     {
@@ -104,6 +127,10 @@ public sealed class FireblocksStoreConfig
                 : "Enter a valid base58 Solana address (32 bytes)."));
         if (PaymentExpiryMinutes is < 1 or > 525_600)
             errors.Add(new(nameof(PaymentExpiryMinutes), "Payment expiry must be between 1 minute and 365 days."));
+        if (MerchantFeeBasisPoints == 0)
+            MerchantFeeEnabled = false;
+        if (MerchantFeeError() is { } feeError)
+            errors.Add(new(nameof(MerchantFeeBasisPoints), feeError));
         return errors;
     }
 

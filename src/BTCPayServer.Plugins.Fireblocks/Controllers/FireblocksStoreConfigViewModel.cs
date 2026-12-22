@@ -40,6 +40,17 @@ public sealed class FireblocksStoreConfigViewModel
     [Display(Name = "USDC receiving address")]
     public string SolanaDestinationAddress { get; set; } = string.Empty;
 
+    [Display(Name = "Enable merchant fee for new live links")]
+    public bool MerchantFeeEnabled { get; set; }
+
+    [Display(Name = "Merchant fee (basis points)")]
+    [Range(0, 20)]
+    public int MerchantFeeBasisPoints { get; set; } = 20;
+
+    public decimal EffectiveMerchantFeePercentage =>
+        MerchantFeeEnabled && !UseBaseSepoliaTestnet && MerchantFeeBasisPoints is >= 1 and <= 20
+            ? MerchantFeeBasisPoints / 100m : 0m;
+
     [Display(Name = "Maximum payment lifetime (minutes)")]
     public int PaymentExpiryMinutes { get; set; } = 15;
 }

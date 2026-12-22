@@ -30,6 +30,37 @@ public class FlowApiClientTests
         Assert.Contains("\"currency\":\"USD\"", request.Body);
     }
 
+    [Theory]
+    [InlineData(false, 20)]
+    [InlineData(true, 1)]
+    [InlineData(true, 20)]
+    public async Task HostedLinkWirePayloadKeepsDueAndUsesFractionalNumericFee(bool enabled, int bps)
+    {
+        var config = TestData.Config();
+        config.MerchantFeeEnabled = enabled;
+        config.MerchantFeeBasisPoints = bps;
+        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Created)
+        {
+            Content = Json("""{"flow":{"id":"flow-123","mode":"payment"},"paymentUrl":"https://pay.dynamic.test/flow"}""")
+        });
+        using var http = new HttpClient(handler);
+        var client = new FlowApiClient(http);
+        await client.CreatePaymentLinkAsync(config, FlowPaymentRequestFactory.Create(config, "invoice", "attempt", 2500.01m, 60));
+        using var json = System.Text.Json.JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        var body = json.RootElement;
+        Assert.Equal("2500.01", body.GetProperty("amount").GetString());
+        Assert.True(body.GetProperty("pegStablecoins").GetBoolean());
+        Assert.False(body.TryGetProperty("disableSwaps", out _));
+        if (enabled)
+        {
+            var recipient = Assert.Single(body.GetProperty("feeConfig").GetProperty("recipients").EnumerateArray());
+            Assert.Equal(config.SolanaDestinationAddress, recipient.GetProperty("walletAddress").GetString());
+            Assert.Equal(System.Text.Json.JsonValueKind.Number, recipient.GetProperty("percentage").ValueKind);
+            Assert.Equal(bps / 10000m, recipient.GetProperty("percentage").GetDecimal());
+        }
+        else Assert.False(body.TryGetProperty("feeConfig", out _));
+    }
+
     [Fact]
     public async Task ReconciliationUsesBoundServerFlowRead()
     {

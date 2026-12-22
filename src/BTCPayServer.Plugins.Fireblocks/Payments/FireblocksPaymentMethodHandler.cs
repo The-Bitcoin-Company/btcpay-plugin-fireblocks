@@ -148,6 +148,15 @@ public sealed class FireblocksPaymentMethodHandler(
         var config = ParsePaymentMethodConfig(validationContext.Config);
         var previous = validationContext.PreviousConfig is null ? null : ParsePaymentMethodConfig(validationContext.PreviousConfig);
         config.PreserveCredential(previous);
+        // Older API clients editing ordinary settings omit these new fields.
+        // Omission preserves this store's choice; only an explicit true opts in.
+        if (validationContext.Config is JObject posted)
+        {
+            if (posted.GetValue(nameof(config.MerchantFeeEnabled), StringComparison.OrdinalIgnoreCase) is null)
+                config.MerchantFeeEnabled = previous?.MerchantFeeEnabled ?? false;
+            if (posted.GetValue(nameof(config.MerchantFeeBasisPoints), StringComparison.OrdinalIgnoreCase) is null)
+                config.MerchantFeeBasisPoints = previous?.MerchantFeeBasisPoints ?? 20;
+        }
         if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
             validationContext.ModelState.AddModelError(nameof(config.UseBaseSepoliaTestnet), networkError);
         else if (config.UseBaseSepoliaTestnet && previous is null && wallets is not null &&

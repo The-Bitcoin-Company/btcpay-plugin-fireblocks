@@ -31,6 +31,53 @@ public sealed class StoreWalletTests(ResetDatabase database) : IClassFixture<Res
     private readonly FireblocksStoreGuard guard = new(database.Stores, database, new HttpContextAccessor());
 
     [Fact]
+    public async Task ActivatedWalletAddressOnlyBecomesFeeRecipientAfterExplicitFlowSave()
+    {
+        var store = await Seed(configured: true);
+        var service = Service(new FixtureSdk(address));
+        await service.ActivateAsync(store.Id, "", EnvironmentId, Token, Passphrase,
+            WalletRecoveryPackage.Encrypt(Data(address), Passphrase), default);
+        var before = Before(store);
+        var http = new DefaultHttpContext();
+        http.SetStoreData(store);
+        using var events = new BTCPayServer.EventAggregator(new BTCPayServer.Logging.Logs());
+        var controller = new UIFireblocksController(new StoreConfigurationWriter(new BTCPayServer.Services.Stores.StoreRepository(
+                database.Stores, new Newtonsoft.Json.JsonSerializerSettings(), events, null!)), handler,
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), wallets: service)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http, RouteData = new() },
+            TempData = new Microsoft.AspNetCore.Mvc.ViewFeatures.TempDataDictionary(http, new FixtureTempProvider())
+        };
+        var model = Assert.IsType<FireblocksStoreConfigViewModel>(Assert.IsType<ViewResult>(await controller.Configure()).Model);
+        Assert.Equal(address, model.Wallet!.Address);
+        Assert.False(model.MerchantFeeEnabled);
+        Assert.NotEqual(address, model.SolanaDestinationAddress);
+        Assert.Equal(before, await Snapshot(store.Id));
+        // Mirrors Use as Flow settlement address, then explicit opt-in and Save.
+        model.SolanaDestinationAddress = model.Wallet.Address!;
+        model.MerchantFeeEnabled = true;
+        model.MerchantFeeBasisPoints = 20;
+        Assert.IsType<RedirectToActionResult>(await controller.Configure(model));
+        var saved = handler.ParsePaymentMethodConfig(Newtonsoft.Json.Linq.JToken.Parse((await Snapshot(store.Id)).Config!));
+        Assert.Empty(saved.Validate());
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(
+            BTCPayServer.Plugins.Fireblocks.Flow.FlowPaymentRequestFactory.Create(saved, "invoice", "attempt", 2m, 60)));
+        var body = json.RootElement;
+        Assert.Equal("2.00", body.GetProperty("amount").GetString());
+        Assert.True(body.GetProperty("pegStablecoins").GetBoolean());
+        Assert.Equal(address, body.GetProperty("destinationConfig").GetProperty("destinations")[0].GetProperty("identifier").GetString());
+        var recipient = Assert.Single(body.GetProperty("feeConfig").GetProperty("recipients").EnumerateArray());
+        Assert.Equal(address, recipient.GetProperty("walletAddress").GetString());
+        Assert.Equal(0.002m, recipient.GetProperty("percentage").GetDecimal());
+    }
+
+    private sealed class FixtureTempProvider : Microsoft.AspNetCore.Mvc.ViewFeatures.ITempDataProvider
+    {
+        public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
+        public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
+    }
+
+    [Fact]
     public async Task BrokenDownloadLeavesNoSignerAndNeverSelectsACollectionAddress()
     {
         var store = await Seed(configured: true);

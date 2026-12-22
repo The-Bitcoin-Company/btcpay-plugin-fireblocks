@@ -39,6 +39,55 @@ public class FlowPaymentRequestFactoryTests
     }
 
     [Theory]
+    [InlineData(false, 20, 0)]
+    [InlineData(true, 0, 0)]
+    [InlineData(true, 1, 0.0001)]
+    [InlineData(true, 20, 0.002)]
+    public void LivePayloadPegsWithoutChangingDueOrSwaps(bool enabled, int bps, decimal fraction)
+    {
+        var config = TestData.Config();
+        config.MerchantFeeEnabled = enabled;
+        config.MerchantFeeBasisPoints = bps;
+        var request = FlowPaymentRequestFactory.Create(config, "invoice", "attempt", 2.01m, 60);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(request));
+        var body = json.RootElement;
+        Assert.True(body.GetProperty("pegStablecoins").GetBoolean());
+        Assert.Equal("2.01", body.GetProperty("amount").GetString());
+        Assert.False(body.TryGetProperty("disableSwaps", out _));
+        Assert.False(body.TryGetProperty("slippage", out _));
+        if (fraction == 0)
+            Assert.False(body.TryGetProperty("feeConfig", out _));
+        else
+        {
+            var recipient = Assert.Single(body.GetProperty("feeConfig").GetProperty("recipients").EnumerateArray());
+            Assert.Equal(config.SolanaDestinationAddress, recipient.GetProperty("walletAddress").GetString());
+            Assert.Equal(JsonValueKind.Number, recipient.GetProperty("percentage").ValueKind);
+            Assert.Equal(fraction, recipient.GetProperty("percentage").GetDecimal());
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(21)]
+    [InlineData(int.MaxValue)]
+    public void FactoryRejectsInvalidFeeRatherThanSilentlyDroppingIt(int bps)
+    {
+        var config = TestData.Config();
+        config.MerchantFeeEnabled = true;
+        config.MerchantFeeBasisPoints = bps;
+        Assert.Throws<ArgumentException>(() => FlowPaymentRequestFactory.Create(config, "invoice", "attempt", 25m, 60));
+    }
+
+    [Fact]
+    public void FeeCannotUseAnUnvalidatedDestination()
+    {
+        var config = TestData.Config();
+        config.MerchantFeeEnabled = true;
+        config.SolanaDestinationAddress = "browser-supplied-invalid";
+        Assert.Throws<ArgumentException>(() => FlowPaymentRequestFactory.Create(config, "invoice", "attempt", 25m, 60));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(1.001)]

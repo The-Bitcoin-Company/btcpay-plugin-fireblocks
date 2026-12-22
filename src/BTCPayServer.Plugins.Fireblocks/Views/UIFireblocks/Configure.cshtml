@@ -75,6 +75,21 @@
         <div class="form-text">Use a base58 Solana address for live mode or a 0x EVM address for Base Sepolia. Verify ownership yourself; addresses do not identify their network. Chain, USDC contract and precision are fixed by the selected mode.</div>
         <span asp-validation-for="SolanaDestinationAddress" class="text-danger"></span>
     </div>
+    <fieldset class="mb-4">
+        <legend>Merchant fee pilot — live Solana only</legend>
+        <div class="form-check">
+            <input asp-for="MerchantFeeEnabled" class="form-check-input" />
+            <label asp-for="MerchantFeeEnabled" class="form-check-label"></label>
+        </div>
+        <label asp-for="MerchantFeeBasisPoints" class="form-label"></label>
+        <input asp-for="MerchantFeeBasisPoints" class="form-control" min="0" max="20" step="1" />
+        <span asp-validation-for="MerchantFeeBasisPoints" class="text-danger"></span>
+        <p class="form-text">Preset: 20 bps = 0.2%. Allowed: 1–20 integer bps when enabled; 0 or unchecked disables. Enable explicitly and Save settings to charge on eligible future links. Base Sepolia cannot enable this fee.</p>
+        <p>Effective fee in this form: <strong id="merchant-fee-percentage">@Model.EffectiveMerchantFeePercentage.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%</strong>.
+            Destination: <code id="merchant-fee-destination">@Model.SolanaDestinationAddress</code> (the same receiving address above, including a hosted wallet only after explicitly selecting and saving it).</p>
+        <p class="form-text">Coverage is route-dependent: direct wallet transfers and exchange payments carry no added fee. Swaps and deposit-address payments may carry it, depending on provider/chain support; Solana-to-Solana deposit routes may carry none.
+            Fees are separate from invoice principal, not guaranteed collection or net delivery. New live links peg USDC quotes 1:1 to USD; invoice due and exact settlement accounting do not change. Existing links keep their original settings.</p>
+    </fieldset>
     <div class="form-group">
         <label asp-for="PaymentExpiryMinutes" class="form-label" data-required></label>
         <input asp-for="PaymentExpiryMinutes" class="form-control" min="1" max="525600" />
@@ -169,8 +184,20 @@
             if (toggle.checked) return;
             const destination = document.getElementById('SolanaDestinationAddress');
             destination.value = address.value;
+            destination.dispatchEvent(new Event('input'));
             destination.focus();
         });
+        const feeEnabled = document.getElementById('MerchantFeeEnabled');
+        const feeBps = document.getElementById('MerchantFeeBasisPoints');
+        const destination = document.getElementById('SolanaDestinationAddress');
+        const updateFee = () => {
+            const bps = Number(feeBps.value);
+            const effective = feeEnabled.checked && !toggle.checked && Number.isInteger(bps) && bps >= 1 && bps <= 20 ? bps / 100 : 0;
+            document.getElementById('merchant-fee-percentage').textContent = `${effective}%`;
+            document.getElementById('merchant-fee-destination').textContent = destination.value || '(not configured)';
+        };
+        [feeEnabled, feeBps, destination, toggle].forEach(input => input.addEventListener('input', updateFee));
         updateGuidance();
+        updateFee();
     })();
 </script>

@@ -32,9 +32,24 @@ public static class FlowPaymentRequestFactory
         ArgumentException.ThrowIfNullOrWhiteSpace(paymentAttemptId);
         if (expiresInSeconds <= 0)
             throw new ArgumentOutOfRangeException(nameof(expiresInSeconds));
+        if (config.MerchantFeeError() is { } feeError)
+            throw new ArgumentException(feeError, nameof(config));
+        if (config.UseBaseSepoliaTestnet
+                ? !FireblocksStoreConfig.IsValidEvmAddress(config.SolanaDestinationAddress)
+                : !FireblocksStoreConfig.IsValidSolanaAddress(config.SolanaDestinationAddress))
+            throw new ArgumentException("A validated settlement destination is required.", nameof(config));
 
         return new FlowPaymentLinkRequest
         {
+            PegStablecoins = config.UseBaseSepoliaTestnet ? null : true,
+            FeeConfig = config.MerchantFeePercentage > 0m ? new FlowFeeConfig
+            {
+                Recipients = [new FlowFeeRecipient
+                {
+                    WalletAddress = config.SolanaDestinationAddress,
+                    Percentage = config.MerchantFeePercentage
+                }]
+            } : null,
             DisableSwaps = config.UseBaseSepoliaTestnet ? true : null,
             Amount = FireblocksStoreConfig.FormatUsd(requestedUsd),
             Currency = "USD",
