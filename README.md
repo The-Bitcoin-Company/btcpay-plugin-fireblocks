@@ -12,7 +12,7 @@ Flow needs an ordinary receiving address, a Dynamic environment/token and webhoo
 
 Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
-Current release candidate: **0.1.6** for **BTCPay Server 2.5.x**, built and runtime-tested on **2.5.0**. See the [release notes and isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
+Current release candidate: **0.1.7** for **BTCPay Server 2.5.x**, targeting **2.5.0**. See the [release notes](docs/release-0.1.7.md) and [prior 0.1.6 isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
 
 ## Prerequisites
 
@@ -87,7 +87,7 @@ The current template uses a **ProjectReference to a source submodule, not a BTCP
 The BTCPay dependency is therefore pinned by the gitlink at `submodules/btcpayserver`:
 **v2.5.0**, commit `95bc38a49989f27b350713f3b170a581c71c7285`.
 Do not replace this with an unversioned checkout or an invented package reference.
-The runtime dependency is `>=2.5.0 && <2.6.0`: 2.5.x patch updates are admitted without requiring another plugin release; 2.4.x and 2.6.0+ are rejected. The build and isolated-host runtime checks use 2.5.0; parser tests of later patch numbers verify admission policy, not runtime compatibility of each patch. Use plugin **0.1.5** on 2.4.x until upgrading BTCPay. No backward compatibility is claimed for 0.1.6.
+The runtime dependency is `>=2.5.0 && <2.6.0`: 2.5.x patch updates are admitted without requiring another plugin release; 2.4.x and 2.6.0+ are rejected. The build and isolated-host runtime checks use 2.5.0; parser tests of later patch numbers verify admission policy, not runtime compatibility of each patch. Use plugin **0.1.5** on 2.4.x until upgrading BTCPay. No backward compatibility is claimed for 0.1.6 or later.
 The deliberate build pairing is **BTCPay v2.5.0 ↔ .NET SDK 10.0.405 / runtime 10.0.16**, matching the SDK image in
 that release's `Dockerfile` and its `net10.0` target. `global.json` disables SDK roll-forward.
 When upgrading, update the submodule pin, `global.json` (from the new host Dockerfile), dependency
@@ -111,7 +111,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.405** and **BTCPay v2.5.0** source pin as CI. The harness pairs it with **NBXplorer 2.6.24**.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.6` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.7` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -186,7 +186,7 @@ back up any existing settings first. The file is ignored by the host checkout. F
 source checkout, set `DEBUG_PLUGINS` to the same absolute DLL path in that checkout's development settings.
 Rebuild after changes and restart BTCPay (or use a breakpoint in `Plugin.Execute` in your debugger).
 
-Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.6` in the startup logs and the entry
+Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.7` in the startup logs and the entry
 in **Server Settings → Plugins**. Configure the store through **Plugins → Fireblocks Flow**.
 Delete the generated `appsettings.dev.json` (or remove its `DEBUG_PLUGINS` entry) to unregister.
 Stop development dependencies with `docker compose down` from `BTCPayServer.Tests` when finished.
@@ -232,7 +232,7 @@ bit-for-bit reproducibility across different operating systems or dependency fee
 Download `fireblocks-plugin` from a workflow run's **Artifacts** section (including PR builds);
 GitHub wraps the package files in an outer ZIP. Test results are uploaded separately.
 For a release, update the project `<Version>`, `version` in `flake.nix`, and the version assertion
-in `PluginTests.cs` (the plugin reads its version from assembly metadata), and the current release documentation. After human approval and merge, push the matching tag (`v0.1.6` for this change). Mismatched tags fail before building.
+in `PluginTests.cs` (the plugin reads its version from assembly metadata), and the current release documentation. After human approval and merge, push the matching tag (`v0.1.7` for this change). Mismatched tags fail before building.
 Both package checks require the version and the published views and SVG to be present as expected.
 After both the archive and Nix gates pass, the tag workflow creates a GitHub release and attaches the `.btcpay`,
 `.btcpay.json`, and checksums. Rerunning a tag build replaces that release's assets.
@@ -241,15 +241,15 @@ Verify downloads with `sha256sum --check SHA256SUMS`. Install the `.btcpay` file
 BTCPay instance's **Server Settings → Plugins → Upload Plugin** and restart when prompted.
 The metadata and checksums are companion files, not separate plugins. Release packages contain the same payment-link, authenticated webhook, reconciliation, and BTCPay settlement integration.
 
-### 0.1.6 staging build and release acceptance
+### 0.1.7 staging build and release acceptance
 
-Use the non-release installable artifact for testing. **Do not tag or publish until human approval and the [isolated devnet sweep acceptance](docs/manual-solana-sweeps.md#fresh-environment-evidence) are complete.** The previous [fresh-install wallet recovery acceptance](docs/solana-server-wallet.md#operator-devnet-acceptance) remains distinct from transfer evidence. Address-only Flow and Base Sepolia checkout profiles are unchanged.
+Use the non-release installable artifact for testing. **Do not tag or publish until human approval and the [isolated devnet sweep acceptance](docs/manual-solana-sweeps.md#fresh-environment-evidence) are complete.** The previous [fresh-install wallet recovery acceptance](docs/solana-server-wallet.md#operator-devnet-acceptance) remains distinct from transfer evidence. The live Flow request changes and their separate pending tenant checks are described in the [quote peg and merchant fee pilot](docs/flow-quote-fee.md). Base Sepolia checkout remains unchanged.
 
 Verify the top-level Fireblocks fire icon and label align with the neighboring Lightning Address entry (not indented as a child), with existing permissions/link behavior intact.
 
 Use a disposable BTCPay 2.5.0 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
 
-- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.6 and `sha256sum --check SHA256SUMS` passes.
+- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.7 and `sha256sum --check SHA256SUMS` passes.
 - Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
 - Enable fake Flow checkout using the [existing configuration](#fireblocks-flow-configuration). Create a positive USD invoice and select its Fireblocks payment method. Check that the hosted fake link opens and the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
 - Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
