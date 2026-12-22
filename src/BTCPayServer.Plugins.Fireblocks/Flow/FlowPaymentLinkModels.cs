@@ -4,6 +4,15 @@ namespace BTCPayServer.Plugins.Fireblocks.Flow;
 
 public sealed class FlowPaymentLinkRequest
 {
+    // Nullable for immutable legacy snapshots, which must not acquire new defaults.
+    [JsonPropertyName("pegStablecoins")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PegStablecoins { get; init; }
+
+    [JsonPropertyName("feeConfig")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowFeeConfig? FeeConfig { get; init; }
+
     [JsonPropertyName("disableSwaps")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DisableSwaps { get; init; }
@@ -28,6 +37,21 @@ public sealed class FlowPaymentLinkRequest
 
     [JsonPropertyName("baseUrl")]
     public required string BaseUrl { get; init; }
+}
+
+public sealed class FlowFeeConfig
+{
+    [JsonPropertyName("recipients")]
+    public required FlowFeeRecipient[] Recipients { get; init; }
+}
+
+public sealed class FlowFeeRecipient
+{
+    [JsonPropertyName("walletAddress")]
+    public required string WalletAddress { get; init; }
+
+    [JsonPropertyName("percentage")]
+    public required decimal Percentage { get; init; }
 }
 
 public sealed class FlowSettlementConfig

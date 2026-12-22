@@ -30,8 +30,17 @@ public sealed class BaseSepoliaConfigurationTests
         Assert.Equal(testnet ? "84532" : "101", (string?)token["settlementConfig"]?["settlements"]?[0]?["chainId"]);
         Assert.Equal(testnet ? FireblocksStoreConfig.BaseSepoliaUsdc : FireblocksStoreConfig.UsdcMint,
             (string?)token["settlementConfig"]?["settlements"]?[0]?["tokenAddress"]);
-        if (testnet) Assert.True((bool)token["disableSwaps"]!);
-        else Assert.Null(token["disableSwaps"]); // No production request shape change.
+        if (testnet)
+        {
+            Assert.True((bool)token["disableSwaps"]!);
+            Assert.Null(token["pegStablecoins"]);
+            Assert.Null(token["feeConfig"]);
+        }
+        else
+        {
+            Assert.Null(token["disableSwaps"]); // Live swaps remain available.
+            Assert.True((bool)token["pegStablecoins"]!);
+        }
         Assert.True(FlowPaymentRequestFactory.TryGetProfile(request, out var bound));
         Assert.Equal(testnet, bound.UseBaseSepoliaTestnet);
     }
