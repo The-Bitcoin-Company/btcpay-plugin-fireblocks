@@ -61,9 +61,15 @@ public sealed class FireblocksStoreConfig
     // risk state 'cleared'; unknown or unsafe states cannot be enabled here.
     public string AcceptedRiskStates { get; set; } = "cleared";
 
-    public static FireblocksStoreConfig Parse(JToken token, JsonSerializer serializer) =>
-        token.ToObject<FireblocksStoreConfig>(serializer)
-        ?? throw new FormatException("Invalid Fireblocks configuration");
+    public static FireblocksStoreConfig Parse(JToken token, JsonSerializer serializer)
+    {
+        // Newtonsoft otherwise rounds fractional JSON numbers when binding an int.
+        if (token is JObject settings &&
+            settings.GetValue(nameof(MerchantFeeBasisPoints), StringComparison.OrdinalIgnoreCase) is { Type: not JTokenType.Integer })
+            throw new FormatException("Merchant fee basis points must be a JSON integer.");
+        return token.ToObject<FireblocksStoreConfig>(serializer)
+            ?? throw new FormatException("Invalid Fireblocks configuration");
+    }
 
     public JToken ToStorageToken(JsonSerializer serializer)
     {

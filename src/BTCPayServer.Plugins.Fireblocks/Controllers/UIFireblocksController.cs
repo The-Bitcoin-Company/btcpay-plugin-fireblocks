@@ -53,7 +53,9 @@ public sealed class UIFireblocksController(
             AcceptedRiskStates = model.AcceptedRiskStates,
             HostedPaymentBaseUrl = model.HostedPaymentBaseUrl,
             SolanaDestinationAddress = model.SolanaDestinationAddress,
-            PaymentExpiryMinutes = model.PaymentExpiryMinutes
+            PaymentExpiryMinutes = model.PaymentExpiryMinutes,
+            MerchantFeeEnabled = model.MerchantFeeEnabled,
+            MerchantFeeBasisPoints = model.MerchantFeeBasisPoints
         };
         config.PreserveCredential(previous);
         if (FireblocksStoreConfig.NetworkChangeError(config, previous) is { } networkError)
@@ -144,6 +146,8 @@ public sealed class UIFireblocksController(
         AcceptedRiskStates = config.AcceptedRiskStates,
         HostedPaymentBaseUrl = config.HostedPaymentBaseUrl,
         SolanaDestinationAddress = config.SolanaDestinationAddress,
-        PaymentExpiryMinutes = config.PaymentExpiryMinutes
+        PaymentExpiryMinutes = config.PaymentExpiryMinutes,
+        MerchantFeeEnabled = config.MerchantFeeEnabled,
+        MerchantFeeBasisPoints = config.MerchantFeeBasisPoints
     };
 }

@@ -69,6 +69,12 @@ non-payment responses and signed test deliveries with provider-approved access b
   required later, separately verify its administrative permissions; `flow.write` is not asserted to
   grant webhook management.
 
+## Live quote peg and optional merchant fee
+
+The public API guide and OpenAPI `FlowPaymentLinkCreateRequest` → `FlowCreateRequest` document optional top-level `pegStablecoins` and `feeConfig`. New live USD → Solana USDC hosted links set the peg to true; Base Sepolia omits both fields. The [canonical store settings](../README.md#merchant-fee-pilot) define a default-off, explicit opt-in of 1–20 integer bps, with 20 bps serialized as one same-destination Solana recipient and numeric `percentage: 0.002`. Amount remains the invoice due and live swaps remain available. Neither field is retrofitted onto legacy/in-flight links.
+
+[Fees API](https://www.dynamic.xyz/docs/flow/fees) and [route limitations](https://www.dynamic.xyz/docs/flow/adding-your-own-fee) explain direct-wallet/exchange exclusions, provider-specific coverage and possible zero-fee deposit routes. Same-address fee acceptance, payer presentation and principal/fee distinction remain **unverified in this tenant**. No authenticated provider calls or funds were used for this change. See the [operator matrix and design](flow-quote-fee.md); do not infer guaranteed net USDC or collectibility. Reconciliation and accounting still consume only exact delivered principal evidence; this change adds no fee record, tolerance, claims or sweep behavior.
+
 ## Events and state policy
 
 The envelope uses `eventId` (deduplication), `messageId` (delivery), `eventName`, top-level

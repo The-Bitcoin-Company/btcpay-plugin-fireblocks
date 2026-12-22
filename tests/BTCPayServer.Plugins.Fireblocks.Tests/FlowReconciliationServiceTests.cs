@@ -332,6 +332,37 @@ public class FlowReconciliationServiceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyAndFeeBearingAttemptsKeepShortPrincipalExactAndIdempotent(bool legacy)
+    {
+        var factory = TestDbContextFactory.Create();
+        using var connection = factory.OwnedConnection;
+        var attempt = Attempt("attempt-1", "flow-1");
+        var request = JsonNode.Parse(attempt.CreationRequest)!;
+        if (legacy) request.AsObject().Remove("pegStablecoins");
+        else request["feeConfig"] = JsonNode.Parse($$"""{"recipients":[{"walletAddress":"{{TestData.Config().SolanaDestinationAddress}}","percentage":0.002}]}""");
+        attempt.CreationRequest = request.ToJsonString();
+        var original = attempt.CreationRequest;
+        var repository = new FlowPaymentAttemptRepository(factory);
+        await repository.AddAsync(attempt);
+        var recorder = new FakePaymentRecorder();
+        // A separate fee must not fill this one-atomic-unit shortfall.
+        var service = Service(factory, Client(Snapshot(attempt, amount: "24.999999", atomic: "24999999")), recorder);
+        await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
+        await service.ReconcileOutstandingAsync();
+        var payment = Assert.Single(recorder.Payments);
+        Assert.Equal(24.999999m, payment.Evidence.TokenAmount);
+        Assert.Equal("24999999", payment.Evidence.AmountAtomic);
+        Assert.Equal(25m, payment.Attempt.RequestedUsd);
+        Assert.Equal("tx-1", payment.Evidence.TransactionId);
+        var persisted = (await repository.GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
+        Assert.Equal(original, persisted.CreationRequest);
+        Assert.Equal("24999999", persisted.SettlementAmountAtomic);
+        Assert.Equal(24.999999m, persisted.SettlementAmount);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("0")]
     [InlineData("-1")]

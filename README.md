@@ -287,6 +287,19 @@ Network selection is store-scoped, not instance-global. A Base Sepolia staging s
   operator concurrently edits invoice expiry. Open checkout also hides the link when its effective local/provider deadline
   passes, even if no status update arrives.
 
+### Merchant fee pilot
+
+New **live USD → Solana USDC** links send `pegStablecoins: true` for 1:1 quote pricing, independently of the fee opt-in. Amount stays exactly the invoice due, swaps remain available, and no quote slippage, BTCPay fee/rate or short-payment tolerance changes. Existing links keep their original requests. Base Sepolia omits both new fields and keeps same-token checkout and existing quote verification.
+
+| Store setting | Safe default / activation | Validation, dependencies and lifetime |
+| --- | --- | --- |
+| **Enable merchant fee for new live links** (`merchantFeeEnabled`) | **false**, including legacy stores. A rate preset alone never enables charging. Store admin explicitly checks it and **Save settings**. API enable requires explicit `true` using the existing store-settings permission. | Per-store, persisted with Flow settings; only live Solana supports enabling. Unchecked or zero disables; no wallet signer or spending permission is granted. |
+| **Merchant fee (basis points)** (`merchantFeeBasisPoints`) | Preset **20 bps = 0.2%**, inactive until enabled. | JSON/form integer **0–20**; 1–20 when enabled, 0 turns off. Noninteger, negative, overflow and >20 reject server-side (`FireblocksStoreConfig.Parse`/`Validate`, tested in `FlowMerchantFeeTests`). `20 / 10000m` becomes JSON number `0.002`, not percent units. No arbitrary fee recipient: use the same validated `solanaDestinationAddress` as this attempt. |
+
+For the pilot: confirm the receiving address, explicitly enable the fee at **20 bps**, review the displayed **0.2%** and destination, then save. For a hosted wallet, first activate/restore it and choose **Use as Flow settlement address**, then save the receiving address and fee opt-in; activation by itself never redirects checkout or enables fees. Normal UI saves preserve the choice; API edits omitting either new field retain that store's saved value (or the safe default for an unconfigured store). To roll back fees for **future** links, uncheck and save, or save 0 bps. Do not replace in-flight links: their immutable fee/recipient remain unchanged. Network reset clears the fee settings with the rest of the setup. There are **no new environment variables** or hidden activation prerequisites, budgets, claims or sweep changes.
+
+Coverage is **route-dependent**: direct wallet transfers and exchange payments do not carry the added fee. Swaps and deposit-address payments may carry it depending on provider/chain support; Solana-to-Solana deposit-address routes may collect none. No guarantee of fee collection or net delivery. Separate merchant fees never count as customer payment; short principal stays short. Provider rejection is surfaced without silently dropping peg/fee settings. Before rollout, an operator must confirm same-address recipient support, payer-visible costs, unchanged principal target and distinguishable fee/principal evidence in the tenant. See the [design, limits and pending manual validation matrix](docs/flow-quote-fee.md).
+
 ### Optional Solana server wallet
 
 **Default: absent.** Ordinary Flow requires no signer, Node runtime or wallet credentials. To opt in on BTCPay 2.5.0, install the plugin as usual and deploy the [optional signer host](docs/solana-server-wallet.md#install-the-optional-signer) (Node 24 and the pinned Dynamic SVM SDK). There are no new environment variables. If the helper is not installed or cannot start, wallet operations fail closed; checkout continues independently. Wallet setup is not offered for Base Sepolia.
