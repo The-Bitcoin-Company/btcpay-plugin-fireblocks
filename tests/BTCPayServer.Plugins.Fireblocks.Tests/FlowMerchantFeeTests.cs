@@ -113,6 +113,17 @@ public sealed class FlowMerchantFeeTests
     }
 
     [Theory]
+    [InlineData("\"MerchantFeeBasisPoints\":1,\"merchantFeeBasisPoints\":1.5")]
+    [InlineData("\"merchantFeeBasisPoints\":1.5,\"MerchantFeeBasisPoints\":1")]
+    [InlineData("\"MerchantFeeBasisPoints\":20,\"merchantFeeBasisPoints\":1")]
+    [InlineData("\"merchantfeebasispoints\":1,\"MERCHANTFEEBASISPOINTS\":1.5")]
+    public void ApiRejectsCaseVariantDuplicateFeeFields(string fields)
+    {
+        var token = JObject.Parse("{" + fields + "}");
+        Assert.Throws<FormatException>(() => handler.ParsePaymentMethodConfig(token));
+    }
+
+    [Theory]
     [InlineData("1.5")]
     [InlineData("not-a-number")]
     [InlineData("2147483648")]

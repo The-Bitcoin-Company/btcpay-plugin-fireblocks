@@ -64,9 +64,14 @@ public sealed class FireblocksStoreConfig
     public static FireblocksStoreConfig Parse(JToken token, JsonSerializer serializer)
     {
         // Newtonsoft otherwise rounds fractional JSON numbers when binding an int.
-        if (token is JObject settings &&
-            settings.GetValue(nameof(MerchantFeeBasisPoints), StringComparison.OrdinalIgnoreCase) is { Type: not JTokenType.Integer })
-            throw new FormatException("Merchant fee basis points must be a JSON integer.");
+        // Inspect every case-insensitive match: binding consumes case variants too.
+        if (token is JObject settings)
+        {
+            var feeFields = settings.Properties().Where(property =>
+                property.Name.Equals(nameof(MerchantFeeBasisPoints), StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (feeFields.Length > 1 || feeFields.Any(property => property.Value.Type != JTokenType.Integer))
+                throw new FormatException("Merchant fee basis points must be one unambiguous JSON integer.");
+        }
         return token.ToObject<FireblocksStoreConfig>(serializer)
             ?? throw new FormatException("Invalid Fireblocks configuration");
     }
