@@ -41,7 +41,8 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         attempt.Property(a => a.EnvironmentId).HasColumnName("environment_id").HasMaxLength(200).IsRequired();
         attempt.Property(a => a.RequestedUsd).HasColumnName("requested_usd").HasColumnType("numeric(38,18)");
         attempt.Property(a => a.CreationRequest).HasColumnName("creation_request").IsRequired();
-        attempt.Property(a => a.State).HasColumnName("state").HasConversion<int>();
+        // Preserve the terminal-state compare-and-set on tracked receipt writes.
+        attempt.Property(a => a.State).HasColumnName("state").HasConversion<int>().IsConcurrencyToken();
         attempt.Property(a => a.FlowId).HasColumnName("flow_id").HasMaxLength(128);
         attempt.Property(a => a.PaymentUrl).HasColumnName("payment_url").HasMaxLength(2048);
         attempt.Property(a => a.Error).HasColumnName("error").HasMaxLength(512);

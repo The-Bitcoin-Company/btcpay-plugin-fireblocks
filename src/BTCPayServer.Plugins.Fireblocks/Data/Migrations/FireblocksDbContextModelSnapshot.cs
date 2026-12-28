@@ -122,6 +122,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                         .HasColumnName("settlement_transaction_id");
 
                     b.Property<int>("State")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("state");
 
