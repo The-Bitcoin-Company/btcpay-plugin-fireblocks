@@ -119,7 +119,7 @@ so no real Dynamic environment or credential is needed locally.
 
 After changing plugin source, rerun `./dev/up.sh`. It rebuilds changed layers, republishes the
 plugin, recreates BTCPay so the new assembly loads, and safely reuses the existing admin/store.
-Then inspect logs and exercise BTC or fake Flow checkout:
+Then inspect logs and exercise watch-only regtest BTC checkout. The seeded live-profile HTTP Flow fake no longer admits new links without the independent receipt configuration; use the offline receipt integration fixtures for Flow success/failure checks:
 
 ```bash
 # Create an invoice through the local Greenfield API and print its checkout URL.
@@ -134,8 +134,7 @@ docker compose -f dev/docker-compose.yml logs -f bitcoind postgres nbxplorer
 ```
 
 Open the printed checkout URL, or sign in and use **Stores → Fireblocks Dev → Invoices → Create
-Invoice**. For Flow, create a **USD** invoice and select **FIREBLOCKS-FLOW** at checkout. Its hosted
-link points to the fake page at **http://localhost:14143**; visiting it never changes invoice state.
+Invoice**. BTC checkout remains usable without live credentials. New live Flow links are unavailable while the trusted receipt RPC is unset; the HTTP fake alone is intentionally insufficient. Historical fake links may point to **http://localhost:14143**, but visiting them never changes invoice state. Do not configure a real RPC for synthetic fake payments.
 Seeding also configures a fixed **watch-only regtest BTC wallet** (no private keys are
 saved), so checkout has an on-chain payment method. The well-known development mnemonic is public
 and must never hold real funds. The helper uses only Python's standard library. Override
@@ -252,8 +251,8 @@ Use a disposable BTCPay 2.5.0 regtest instance and the [local fake provider](#lo
 - Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.7 and `sha256sum --check SHA256SUMS` passes.
 - Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
 - Exercise the offline synthetic receipt tests described below. The HTTP Flow fake cannot supply independent Solana proof and no longer provides a live-profile payment-credit shortcut. Verify generic unavailable checkout text when the receipt RPC is unset, and that the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
-- Save a valid fake destination A, create an invoice, and settle it via the fake. Edit the destination to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret.
-- Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. For an upgrade, retain a restricted export of any legacy collection-vault/sweep settings, including unresolved transaction references: those settings must remain unchanged, no Core/vault actions should be present, and no vault operation should run. Manual Solana sweeps require a newly activated owning signer and explicit confirmation; legacy settings never authorize them. Leave an invoice in flight across the upgrade and verify Flow reconciliation still settles it through the fake provider. Follow the [upgrade guide](docs/flow-upgrade.md); never start an old spending worker to perform this check.
+- Save a synthetic destination A, then edit it to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret. Use the offline destination-edit and receipt fixtures, not the HTTP fake, for credit assertions.
+- Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. For an upgrade, retain a restricted export of any legacy collection-vault/sweep settings, including unresolved transaction references: those settings must remain unchanged, no Core/vault actions should be present, and no vault operation should run. Manual Solana sweeps require a newly activated owning signer and explicit confirmation; legacy settings never authorize them. Use a synthetic in-flight attempt across a migration in the offline fixtures: without independent receipt proof it must stay uncredited; with supported proof it recovers exactly once. Follow the [upgrade guide](docs/flow-upgrade.md); never start an old spending worker to perform this check.
 
 ## Fireblocks Flow configuration
 
@@ -280,9 +279,9 @@ Network selection is store-scoped, not instance-global. A Base Sepolia staging s
   Changing this setting affects new attempts only; it does not change existing links or settlement evidence.
   Legacy vault metadata is retained but no longer consulted, including its non-production marker; verify mainnet ownership yourself. No automatic address replacement occurs. See the [upgrade guide](docs/flow-upgrade.md).
 - **Maximum payment lifetime in minutes**. During initial or lazy prompt creation the plugin sets the
-  BTCPay invoice expiration to the earlier of its existing expiration and this policy deadline, using
+  BTCPay invoice expiration, after successful Flow admission/creation, to the earlier of its existing expiration and this policy deadline, using
   BTCPay's invoice-expiry API for an already-persisted invoice. This keeps checkout and the Flow link on
-  the same local lifetime, but can also shorten other payment methods on that invoice. The service
+  the same local lifetime, but successful creation can also shorten other payment methods on that invoice. Rejected admission (including missing RPC configuration) does not shorten them. The service
   re-checks the persisted deadline before shortening; this is not an atomic compare-and-swap if an
   operator concurrently edits invoice expiry. Open checkout also hides the link when its effective local/provider deadline
   passes, even if no status update arrives.
@@ -293,7 +292,7 @@ Network selection is store-scoped, not instance-global. A Base Sepolia staging s
 
 | Control | Safe default / accepted values | Validation and dependencies |
 | --- | --- | --- |
-| `FIREBLOCKS_SOLANA_RECEIPT_RPC_URL` | Unset: new Solana Flow attempts are unavailable with generic public text; existing links/attempts and history are retained. Set to a trusted, archival-capable HTTPS Solana mainnet RPC URL chosen by the host admin. | At most 2048 characters; DNS hostname, default HTTPS port, no URL userinfo, fragment, loopback or IP literal. Path/query credentials are accepted but treated as secrets; never paste the URL into store settings or tickets. Redirects, cookies and environment proxies are disabled; BTCPay SSRF protection also rejects private/reserved resolved addresses. Invalid input fails closed, not to another endpoint. |
+| `FIREBLOCKS_SOLANA_RECEIPT_RPC_URL` | Unset: new Solana Flow attempts are unavailable with generic public text; existing links/attempts and history are retained. Set to a trusted, archival-capable HTTPS Solana mainnet RPC URL chosen by the host admin. | At most 2048 characters; DNS hostname, default HTTPS port, no URL userinfo, fragment, loopback or IP literal. Path/query credentials are accepted but treated as secrets; never paste the URL into store settings or tickets. Redirects, cookies and environment proxies are disabled; BTCPay's existing host SSRF policy protects resolved addresses; its explicit host-admin exceptions/disable setting remain host-owned, not a plugin/store bypass. Invalid input fails closed, not to another endpoint. |
 
 Use a trusted service independent of Flow with transaction history, token balance metadata and inner instructions enabled. Each verification pins genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`, checks finalized signature status and requests `getTransaction` at `finalized`. This trusts the configured RPC's chain/history responses; it is not a light client or an independent invoice-identity oracle. The client makes at most three read calls per pass, with one 15-second total deadline, a 5-second connect deadline and 512 KiB per response. No in-call retries or endpoint rotation. HTTP request logging is disabled for this named client so URL credentials cannot enter normal HTTP logs; do not enable external URL/body tracing. Endpoint credentials remain in host configuration, never store data, proof or operator results.
 
@@ -305,7 +304,7 @@ New/missing pre-balance ATAs are explicitly held (`AtaCreationUnsupported`); dir
 
 **Freshness and late payments:** compare transaction `blockTime` against the immutable attempt `CreatedAt`, never webhook/retry time. The whole-second chain timestamp must be strictly more than two seconds after creation and not in the host's future. Missing/equal/old/uncertain time is held; a finalized slot alone cannot establish the historical wall-clock creation boundary. This conservative guard assumes a correctly synchronized host clock and trusted RPC/chain block-time estimates; it does not manufacture an exact consensus timestamp. Slots are retained in proof and must agree with finalized signature status. Receipt freshness never moves forward on retry. For BTCPay late-payment accounting, use the later of the existing provider/receipt-time fallback and the on-chain timestamp, never backdate an arrival using an earlier provider timestamp. In-flight expired attempts still go through the existing late/risk/terminal safeguards.
 
-**Single use and invoice identity:** the installation's plugin database has one durable `(mainnet genesis, destination signature)` claim across all stores/attempts. Proof, claim and reservation commit atomically before BTCPay insertion. Same-binding retries are idempotent; competing or changed bindings are held, including known reported candidates and old reservations. Recorder revalidation occurs after network/invoice I/O, before any host payment writes/events. Existing store-admission locks protect reset races across replicas. A receipt proves wallet delivery, **not which invoice the payer intended**. Preserve refreshed Flow ID/environment/memo/request binding; never match invoices by amount/time alone. Shared destinations require trustworthy Flow correlation and operator review of competing claims; use distinct destinations where practical. Independent installations/databases cannot coordinate claims: do not automatically account the same destination receipts in multiple installations. Database backups/restores must preserve claims and historical reservations.
+**Single use and invoice identity:** the installation's plugin database has one durable `(mainnet genesis, destination signature)` claim across all stores/attempts. Proof, claim and reservation commit atomically before BTCPay insertion. Same-binding retries are idempotent; competing or changed bindings are held, including known reported candidates and old reservations. Recorder revalidation occurs after network/invoice I/O, before any host payment writes/events. Network/signature-scoped PostgreSQL advisory locks serialize candidate/claim writes with the entire recording critical section, and the attempt row is locked through insertion/event publication; a competing registration cannot become known inside that boundary. Existing store-admission locks remain the outer reset guard across replicas. Plugin transactions run as whole units under the host execution strategy with fresh contexts; no global retry setting is disabled. A receipt proves wallet delivery, **not which invoice the payer intended**. Preserve refreshed Flow ID/environment/memo/request binding; never match invoices by amount/time alone. Shared destinations require trustworthy Flow correlation and operator review of competing claims; use distinct destinations where practical. Independent installations/databases cannot coordinate claims: do not automatically account the same destination receipts in multiple installations. Database backups/restores must preserve claims and historical reservations.
 
 ### Merchant fee pilot
 
@@ -452,7 +451,7 @@ BTCPay payment details contain the corresponding transaction/asset evidence. App
 store/invoice/Flow correlation and generic retry diagnostics, not provider response bodies or credentials.
 The Fireblocks settings UI exposes only the selected store's unresolved reset blockers, local invoice/attempt IDs, states and safe evidence summaries. Use database access for complete attempt diagnostics and webhook receipts, together with normal BTCPay invoice/payment views. Attempts retained as `ManualReconciliationRequired` after an explicit reset remain unresolved history; they are not paid, failed, or eligible for automatic reconciliation using a later setup.
 
-The unit matrix and disposable live exercise cover the integration contract, but a happy-path fake is not
+The offline unit/integration matrix covers the implemented receipt contract; the older HTTP fake exercise is not a successful live-receipt acceptance gate, and a happy-path fake is not
 proof of production readiness. Before real funds, verify the deployed Dynamic payload/read schemas,
 credential scopes, webhook TLS/secret delivery, risk-state vocabulary, invoice expiry/risk policy, database
 backup/migration, monitoring, and operational runbooks against the actual provider environment.
@@ -493,7 +492,7 @@ FLOW_FAKE_MODE=timeout FLOW_FAKE_TIMEOUT_SECONDS=30 ./dev/up.sh
 ```
 
 The production API client has a 15-second timeout. After testing a failure, return to
-`FLOW_FAKE_MODE=success ./dev/up.sh`; use a new invoice for a clean successful attempt. The fake and
+`FLOW_FAKE_MODE=success ./dev/up.sh` for provider-only inspection. Receipt-gated credit assertions must use the offline fixtures rather than a new fake payment attempt. The fake and
 its token are strictly development fixtures. Real API endpoints require HTTPS and use BTCPay's SSRF
 protection. Plain HTTP/private endpoints work only when the harness explicitly enables
 `FIREBLOCKS_ENABLE_LOCAL_FLOW_FAKE=true`; do not enable that escape hatch in production. Real

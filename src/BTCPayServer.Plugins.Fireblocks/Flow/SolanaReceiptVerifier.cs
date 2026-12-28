@@ -57,6 +57,7 @@ public sealed class SolanaReceiptVerifier : ISolanaReceiptVerifier
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return Pending(ReceiptReason.RpcUnavailable); }
         catch (HttpRequestException) { return Pending(ReceiptReason.RpcUnavailable); }
+        catch (IOException) { return Pending(ReceiptReason.RpcUnavailable); }
         catch (RpcUnavailableException) { return Pending(ReceiptReason.RpcUnavailable); }
         catch (RpcUnsupportedException) { return Held(ReceiptReason.UnsupportedTransaction); }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or ArgumentException)

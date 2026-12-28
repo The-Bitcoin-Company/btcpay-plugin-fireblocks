@@ -57,6 +57,30 @@ internal static class ReceiptFixture
         return result;
     }
 
+    public static void MovementFault(JsonObject tx, string fault)
+    {
+        switch (fault)
+        {
+            case "token2022": tx["transaction"]!["message"]!["accountKeys"]![4] = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"; break;
+            case "instructionAmount":
+                var instruction = tx["transaction"]!["message"]!["instructions"]![0]!;
+                var data = Encoders.Base58.DecodeData(instruction["data"]!.GetValue<string>());
+                BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(1), 24999999);
+                instruction["data"] = Encoders.Base58.EncodeData(data); break;
+            case "unrelatedDelta":
+                tx["transaction"]!["message"]!["accountKeys"]!.AsArray().Add(Address(8));
+                foreach (var name in new[] { "preTokenBalances", "postTokenBalances" })
+                {
+                    var balances = tx["meta"]![name]!.AsArray(); var extra = balances[1]!.DeepClone();
+                    extra["accountIndex"] = 6; extra["owner"] = Address(9);
+                    extra["uiTokenAmount"]!["amount"] = name == "preTokenBalances" ? "10" : "11";
+                    balances.Add(extra);
+                }
+                break;
+            default: throw new ArgumentException(nameof(fault));
+        }
+    }
+
     public static SolanaReceiptVerifier Verifier(HttpMessageHandler handler, string? url = "https://rpc.example.test/private-path?api-key=never-log-this") =>
         new(new HttpClient(handler), new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         { ["FIREBLOCKS_SOLANA_RECEIPT_RPC_URL"] = url }).Build(), new FakeTimeProvider(Now));
@@ -76,6 +100,7 @@ internal static class ReceiptFixture
             if (mutation == "versionError") return new(HttpStatusCode.OK) { Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32015,\"message\":\"never-log-this\"}}") };
             if (mutation == "duplicateJson") return new(HttpStatusCode.OK) { Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":1,\"result\":null}") };
             if (mutation == "outage") throw new HttpRequestException("sensitive-url-token-and-payload");
+            if (mutation == "streamOutage") return new(HttpStatusCode.OK) { Content = new FailingContent() };
             if (mutation == "timeout") throw new TaskCanceledException("sensitive-url-token-and-payload");
             if (mutation == "redirect") return new(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://untrusted.test") } };
             if (mutation == "oversize") return new(HttpStatusCode.OK) { Content = new StringContent(new string('x', 512 * 1024 + 1)) };
@@ -95,6 +120,18 @@ internal static class ReceiptFixture
             }
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, result })) };
         }
+    }
+    private sealed class FailingContent : HttpContent
+    {
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => throw new IOException("sensitive-stream-data");
+        protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult<Stream>(new FailingStream());
+        protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken ct) => CreateContentReadStreamAsync();
+    }
+    private sealed class FailingStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            ValueTask.FromException<int>(new IOException("sensitive-stream-data"));
     }
 }
 
@@ -143,7 +180,7 @@ public sealed class SolanaReceiptVerifierTests
     public static IEnumerable<object[]> InvalidReceipts() => new[] { "signature", "secondarySignature", "version", "failed", "timeMissing",
         "old", "sameSecond", "future", "owner", "mint", "program", "decimals", "destination", "accountIndex", "duplicateBalance", "missingPost",
         "ataCreation", "zero", "short", "extra", "fractional", "noInner", "split", "outbound", "missingInstruction", "badTransfer", "loadedMissing", "loadedCount",
-        "duplicateKeys", "missingVersion", "slot", "wrongTransferMint", "sourceDelta", "sourceOwner", "mixed" }.Select(s => new object[] { s });
+        "duplicateKeys", "missingVersion", "slot", "wrongTransferMint", "sourceDelta", "sourceOwner", "mixed", "token2022", "instructionAmount", "unrelatedDelta" }.Select(s => new object[] { s });
 
     [Theory]
     [MemberData(nameof(InvalidReceipts))]
@@ -156,6 +193,7 @@ public sealed class SolanaReceiptVerifierTests
         var instruction = tx["transaction"]!["message"]!["instructions"]![0]!;
         switch (change)
         {
+            case "token2022": case "instructionAmount": case "unrelatedDelta": ReceiptFixture.MovementFault(tx, change); break;
             case "signature": tx["transaction"]!["signatures"]![0] = ReceiptFixture.Signature(8); break;
             case "secondarySignature": tx["transaction"]!["signatures"] = new JsonArray(ReceiptFixture.Signature(8), request.Signature); break;
             case "version": tx["version"] = 1; break;
@@ -200,6 +238,7 @@ public sealed class SolanaReceiptVerifierTests
     [Theory]
     [InlineData("outage", ReceiptVerificationState.Pending, ReceiptReason.RpcUnavailable)]
     [InlineData("timeout", ReceiptVerificationState.Pending, ReceiptReason.RpcUnavailable)]
+    [InlineData("streamOutage", ReceiptVerificationState.Pending, ReceiptReason.RpcUnavailable)]
     [InlineData("redirect", ReceiptVerificationState.Pending, ReceiptReason.RpcUnavailable)]
     [InlineData("oversize", ReceiptVerificationState.Pending, ReceiptReason.RpcUnavailable)]
     [InlineData("missing", ReceiptVerificationState.Pending, ReceiptReason.NotFinalized)]

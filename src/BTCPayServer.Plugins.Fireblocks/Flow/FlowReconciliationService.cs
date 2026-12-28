@@ -49,7 +49,7 @@ public sealed class FlowReconciliationService(
 
     public async Task ReconcileOutstandingAsync(CancellationToken cancellationToken = default)
     {
-        var attempts = await repository.ListOutstandingAsync(500, cancellationToken);
+        var attempts = await repository.ListOutstandingAsync(500, cancellationToken, timeProvider.GetUtcNow());
         foreach (var attempt in attempts)
         {
             if (attempt.VerificationRetryAt > timeProvider.GetUtcNow()) continue;
@@ -215,9 +215,14 @@ public sealed class FlowReconciliationService(
     {
         var supplied = snapshot.Settlement?.AmountAtomic;
         if (supplied is { Length: > 0 and <= 78 } &&
-            BigInteger.TryParse(supplied, NumberStyles.None, CultureInfo.InvariantCulture, out var units) && units >= 0)
+            BigInteger.TryParse(supplied, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var units))
             return units.ToString(CultureInfo.InvariantCulture);
-        return TryParseAmount(snapshot.Settlement?.Amount, null, out _, out var atomic) ? atomic : null;
+        var reported = snapshot.Settlement?.Amount;
+        if (reported is not { Length: > 0 and <= 64 } || !decimal.TryParse(reported,
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) ||
+            ((decimal.GetBits(amount)[3] & 0x00FF0000) >> 16) > 6) return null;
+        try { return (amount * 1_000_000m).ToString("0", CultureInfo.InvariantCulture); }
+        catch (OverflowException) { return null; }
     }
 
     private static string? ValidateBinding(FlowPaymentAttempt attempt, FlowSnapshot snapshot)

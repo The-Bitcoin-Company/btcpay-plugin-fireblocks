@@ -67,6 +67,9 @@ public sealed class BtcPayFlowPaymentRecorder(
         }
 
         var paymentData = CreatePaymentData(invoice, attempt, evidence, handler, proof);
+        if (!Profile(attempt).UseBaseSepoliaTestnet && attempts is null) return FlowPaymentRecordResult.Conflict;
+        await using var receiptLease = Profile(attempt).UseBaseSepoliaTestnet ? null :
+            await attempts!.LockReceiptAsync(attempt, evidence.TransactionId, cancellationToken);
         // Final assertion after invoice/rate I/O, before AddPayment can write or publish.
         // Production reconciliation holds the existing durable store-admission lease.
         if (!Profile(attempt).UseBaseSepoliaTestnet && (attempts is null || proof is null ||
@@ -121,7 +124,7 @@ public sealed class BtcPayFlowPaymentRecorder(
     private static bool HasExpectedCredit(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, SolanaReceiptProof? proof) =>
         Profile(attempt).UseBaseSepoliaTestnet
             ? evidence.CreditedUsd is > 0m && evidence.CreditedUsd == attempt.RequestedUsd
-            : evidence.CreditedUsd is null && proof is not null && proof.Matches(attempt, evidence);
+            : evidence.CreditedUsd is null && proof is not null && proof.Matches(attempt, evidence) && evidence.ReceivedAt >= proof.BlockTime;
 
     private static FireblocksStoreConfig Profile(FlowPaymentAttempt attempt)
     {

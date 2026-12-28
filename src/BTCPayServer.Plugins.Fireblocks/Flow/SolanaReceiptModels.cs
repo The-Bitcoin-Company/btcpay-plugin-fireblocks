@@ -29,7 +29,8 @@ public sealed record SolanaReceiptRequest(string AttemptId, string Binding, stri
         try
         {
             using var json = System.Text.Json.JsonDocument.Parse(attempt.CreationRequest);
-            return json.RootElement.TryGetProperty("feeConfig", out var fee) && fee.ValueKind != System.Text.Json.JsonValueKind.Null;
+            return json.RootElement.EnumerateObject().Any(p => p.Name.Equals("feeConfig", StringComparison.OrdinalIgnoreCase) &&
+                p.Value.ValueKind != System.Text.Json.JsonValueKind.Null);
         }
         catch (System.Text.Json.JsonException) { return true; }
     }
@@ -48,8 +49,10 @@ public sealed record SolanaReceiptProof(SolanaReceiptRequest Request, string Net
     public const string Mainnet = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
     public bool Matches(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) =>
         Network == Mainnet && !Request.MerchantFeeConfigured && Request == SolanaReceiptRequest.Create(attempt, evidence) &&
-        AmountAtomic == evidence.AmountAtomic && Slot > 0 && BlockTime > attempt.CreatedAt &&
-        ulong.TryParse(AmountAtomic, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) && amount > 0;
+        AmountAtomic == evidence.AmountAtomic && Slot > 0 && BlockTime > attempt.CreatedAt.AddSeconds(2) &&
+        SolanaAddress.IsCanonical(Request.Destination, 32) && TokenAccount == SolanaAddress.AssociatedTokenAccount(Request.Destination) &&
+        ulong.TryParse(AmountAtomic, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) && amount > 0 &&
+        evidence.TokenAmount == amount / 1_000_000m;
 }
 
 public sealed record SolanaReceiptObservation(ReceiptVerificationState State, ReceiptReason Reason,

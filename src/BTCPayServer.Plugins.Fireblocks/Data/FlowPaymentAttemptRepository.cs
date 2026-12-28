@@ -2,6 +2,8 @@ using System.Text.Json;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Flow;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 
 namespace BTCPayServer.Plugins.Fireblocks.Data;
 
@@ -10,7 +12,7 @@ public interface IFlowPaymentAttemptRepository
     Task<FlowPaymentAttempt?> GetLatestAsync(string storeId, string invoiceId, CancellationToken cancellationToken = default);
     Task<FlowPaymentAttempt?> GetByFlowIdAsync(string storeId, string flowId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FlowPaymentAttempt>> ListAsync(string storeId, string invoiceId, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<FlowPaymentAttempt>> ListOutstandingAsync(int limit, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FlowPaymentAttempt>> ListOutstandingAsync(int limit, CancellationToken cancellationToken = default, DateTimeOffset? eligibleAt = null);
     Task<IReadOnlyList<string>> ListSettledInvoiceIdsAsync(CancellationToken cancellationToken = default);
     Task AddAsync(FlowPaymentAttempt attempt, CancellationToken cancellationToken = default);
     Task UpdateAsync(FlowPaymentAttempt attempt, CancellationToken cancellationToken = default);
@@ -19,6 +21,7 @@ public interface IFlowPaymentAttemptRepository
     Task<bool> RegisterReceiptCandidateAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, DateTimeOffset observedAt, CancellationToken cancellationToken = default);
     Task<bool> ObserveReceiptAsync(FlowPaymentAttempt attempt, SolanaReceiptObservation observation, string? reportedAmount, DateTimeOffset observedAt, CancellationToken cancellationToken = default);
     Task<bool> ReserveSettlementAsync(FlowPaymentAttempt attempt, SolanaReceiptProof? proof, CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable> LockReceiptAsync(FlowPaymentAttempt attempt, string signature, CancellationToken cancellationToken = default);
     Task<bool> HasReceiptAuthorizationAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, SolanaReceiptProof proof, CancellationToken cancellationToken = default);
     Task FinalizeSettlementAsync(FlowPaymentAttempt attempt, CancellationToken cancellationToken = default);
     Task<bool> AddWebhookEventAsync(FlowWebhookEvent webhookEvent, CancellationToken cancellationToken = default);
@@ -63,7 +66,8 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
 
     public async Task<IReadOnlyList<FlowPaymentAttempt>> ListOutstandingAsync(
         int limit,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? eligibleAt = null)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         var query = context.PaymentAttempts.AsNoTracking()
@@ -72,8 +76,11 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         {
             // SQLite is a test-only provider and cannot ORDER BY DateTimeOffset.
             var outstanding = await query.ToArrayAsync(cancellationToken);
-            return outstanding.OrderBy(a => a.LastReconciledAt ?? a.CreatedAt).Take(limit).ToArray();
+            return outstanding.Where(a => eligibleAt is null || a.VerificationRetryAt is null || a.VerificationRetryAt <= eligibleAt)
+                .OrderBy(a => a.LastReconciledAt ?? a.CreatedAt).Take(limit).ToArray();
         }
+        if (eligibleAt is not null)
+            query = query.Where(a => a.VerificationRetryAt == null || a.VerificationRetryAt <= eligibleAt);
         return await query
             .OrderBy(a => a.LastReconciledAt ?? a.CreatedAt)
             .Take(limit)
@@ -150,23 +157,25 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         // Malformed provider strings are never stored as claim identities. The
         // verifier will return the closed InvalidSignature reason instead.
         if (!SolanaAddress.IsCanonical(evidence.TransactionId, 64)) return true;
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var current = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
-        if (!Current(current, attempt)) return false;
-        if (current!.ReportedSignature != evidence.TransactionId || current.ReportedAmountAtomic != evidence.AmountAtomic)
+        var current = await WriteReceiptAsync(evidence.TransactionId, async context =>
         {
-            current.VerificationRevision++;
-            current.VerificationState = ReceiptVerificationState.Pending;
-            current.VerificationReason = ReceiptReason.AwaitingProvider;
-            current.ReportedAmountAtomic = evidence.AmountAtomic;
-            current.VerifiedAmountAtomic = null;
-            current.VerificationObservedAt = observedAt;
-            current.VerificationRetryAt = null;
-            current.VerificationFailures = 0;
-            current.ReportedSignature = evidence.TransactionId;
-        }
-        try { await context.SaveChangesAsync(cancellationToken); }
-        catch (DbUpdateConcurrencyException) { return false; }
+            var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
+            if (!Current(persisted, attempt)) return null;
+            if (persisted!.ReportedSignature != evidence.TransactionId || persisted.ReportedAmountAtomic != evidence.AmountAtomic)
+            {
+                persisted.VerificationRevision++;
+                persisted.VerificationState = ReceiptVerificationState.Pending;
+                persisted.VerificationReason = ReceiptReason.AwaitingProvider;
+                persisted.ReportedAmountAtomic = evidence.AmountAtomic;
+                persisted.VerifiedAmountAtomic = null;
+                persisted.VerificationObservedAt = observedAt;
+                persisted.VerificationRetryAt = null;
+                persisted.VerificationFailures = 0;
+                persisted.ReportedSignature = evidence.TransactionId;
+            }
+            return persisted;
+        }, cancellationToken);
+        if (current is null) return false;
         CopyVerification(current, attempt);
         return true;
     }
@@ -176,13 +185,15 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
     {
         // Verified is committed only together with the signature claim/reservation.
         if (observation.State == ReceiptVerificationState.Verified) return false;
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var current = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
-        if (!Current(current, attempt)) return false;
-        ApplyObservation(current!, observation, reportedAmount, observedAt);
-        try { await context.SaveChangesAsync(cancellationToken); }
-        catch (DbUpdateConcurrencyException) { return false; }
-        CopyVerification(current!, attempt);
+        var current = await WriteReceiptAsync(attempt.ReportedSignature ?? attempt.SettlementTransactionId, async context =>
+        {
+            var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
+            if (!Current(persisted, attempt)) return null;
+            ApplyObservation(persisted!, observation, reportedAmount, observedAt);
+            return persisted;
+        }, cancellationToken);
+        if (current is null) return false;
+        CopyVerification(current, attempt);
         return true;
     }
 
@@ -194,50 +205,116 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         var evidence = new FlowSettlementEvidence(attempt.SettlementTransactionId, "", attempt.SettlementAmountAtomic,
             attempt.SettlementAmount.Value, default, destination, attempt.SettlementCompletedAt);
         if (!profile.UseBaseSepoliaTestnet && (proof is null || !proof.Matches(attempt, evidence))) return false;
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        var current = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
-        if (!Current(current, attempt) ||
-            current!.SettlementTransactionId is { } signature && signature != attempt.SettlementTransactionId ||
-            current!.SettlementAmountAtomic is { } amount && amount != attempt.SettlementAmountAtomic ||
-            current!.SettlementAmount is { } units && units != attempt.SettlementAmount) return false;
-        if (!profile.UseBaseSepoliaTestnet)
+        var current = await WriteReceiptAsync(profile.UseBaseSepoliaTestnet ? null : attempt.SettlementTransactionId, async context =>
         {
-            // Includes historical and pre-upgrade claims. Never pick an arbitrary
-            // winner when legacy records already contain competing references.
-            if (await context.PaymentAttempts.AnyAsync(a => a.Id != attempt.Id &&
-                (a.SettlementTransactionId == attempt.SettlementTransactionId || a.ReportedSignature == attempt.SettlementTransactionId), cancellationToken)) return false;
-            var serialized = JsonSerializer.Serialize(proof);
-            var claim = await context.ReceiptClaims.SingleOrDefaultAsync(c => c.Network == SolanaReceiptProof.Mainnet &&
-                c.Signature == attempt.SettlementTransactionId, cancellationToken);
-            if (claim is null)
+            var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
+            if (!Current(persisted, attempt) ||
+                persisted!.SettlementTransactionId is { } signature && signature != attempt.SettlementTransactionId ||
+                persisted!.SettlementAmountAtomic is { } amount && amount != attempt.SettlementAmountAtomic ||
+                persisted!.SettlementAmount is { } units && units != attempt.SettlementAmount) return null;
+            if (!profile.UseBaseSepoliaTestnet)
             {
-                claim = new FlowReceiptClaim { Network = SolanaReceiptProof.Mainnet,
-                    Signature = attempt.SettlementTransactionId, AttemptId = attempt.Id, Proof = serialized };
-                context.ReceiptClaims.Add(claim);
+                // Includes historical reservations and reported competing candidates.
+                if (await context.PaymentAttempts.AnyAsync(a => a.Id != attempt.Id &&
+                    (a.SettlementTransactionId == attempt.SettlementTransactionId || a.ReportedSignature == attempt.SettlementTransactionId), cancellationToken)) return null;
+                var serialized = JsonSerializer.Serialize(proof);
+                var claim = await context.ReceiptClaims.SingleOrDefaultAsync(c => c.Network == SolanaReceiptProof.Mainnet &&
+                    c.Signature == attempt.SettlementTransactionId, cancellationToken);
+                if (claim is null)
+                {
+                    claim = new FlowReceiptClaim { Network = SolanaReceiptProof.Mainnet,
+                        Signature = attempt.SettlementTransactionId, AttemptId = attempt.Id, Proof = serialized };
+                    context.ReceiptClaims.Add(claim);
+                }
+                else if (claim.AttemptId != attempt.Id || claim.Proof is { } oldProof && oldProof != serialized) return null;
+                claim.Proof = serialized;
+                persisted.ReceiptProof = serialized;
+                ApplyObservation(persisted, new(ReceiptVerificationState.Verified, ReceiptReason.FinalizedReceipt, proof!.AmountAtomic, proof),
+                    attempt.SettlementAmountAtomic, attempt.LastReconciledAt ?? DateTimeOffset.UtcNow);
             }
-            else if (claim.AttemptId != attempt.Id || claim.Proof is { } oldProof && oldProof != serialized) return false;
-            claim.Proof = serialized;
-            current.ReceiptProof = serialized;
-            ApplyObservation(current, new(ReceiptVerificationState.Verified, ReceiptReason.FinalizedReceipt, proof!.AmountAtomic, proof),
-                attempt.SettlementAmountAtomic, attempt.LastReconciledAt ?? DateTimeOffset.UtcNow);
-        }
-        current.SettlementTransactionId = attempt.SettlementTransactionId;
-        current.SettlementAmountAtomic = attempt.SettlementAmountAtomic;
-        current.SettlementAmount = attempt.SettlementAmount;
-        current.SettlementCompletedAt = attempt.SettlementCompletedAt;
-        current.LastReconciledAt = attempt.LastReconciledAt;
-        current.ProviderStatus = attempt.ProviderStatus;
-        current.RiskStatus = attempt.RiskStatus;
-        current.Error = attempt.Error;
-        try
-        {
-            await context.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-        }
-        catch (DbUpdateException) { return false; } // uniqueness/concurrency fails closed; ordinary reconciliation retries
+            persisted.SettlementTransactionId = attempt.SettlementTransactionId;
+            persisted.SettlementAmountAtomic = attempt.SettlementAmountAtomic;
+            persisted.SettlementAmount = attempt.SettlementAmount;
+            persisted.SettlementCompletedAt = attempt.SettlementCompletedAt;
+            persisted.LastReconciledAt = attempt.LastReconciledAt;
+            persisted.ProviderStatus = attempt.ProviderStatus;
+            persisted.RiskStatus = attempt.RiskStatus;
+            persisted.Error = attempt.Error;
+            return persisted;
+        }, cancellationToken);
+        if (current is null) return false;
         CopyVerification(current, attempt);
         return true;
+    }
+
+    // Serialize the short recording critical section with candidate/claim writes
+    // across stores and processes. The existing per-store admission lease remains
+    // the outer reset guard; no network RPC is performed under this signature lease.
+    public async Task<IAsyncDisposable> LockReceiptAsync(FlowPaymentAttempt attempt, string signature, CancellationToken cancellationToken = default)
+    {
+        var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        try
+        {
+            var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                // ExecuteSql does not retry individual commands. This dedicated
+                // lease context performs no EF queries/writes inside the transaction.
+                await LockSignatureAsync(context, signature, cancellationToken);
+                if (context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+                    await context.Database.ExecuteSqlInterpolatedAsync($"""
+                        SELECT 1 FROM "Fireblocks".fireblocks_payment_attempts
+                        WHERE id = {attempt.Id} AND store_id = {attempt.StoreId} FOR UPDATE
+                        """, cancellationToken);
+                return new ReceiptLease(context, transaction);
+            }
+            catch { await transaction.DisposeAsync(); throw; }
+        }
+        catch { await context.DisposeAsync(); throw; }
+    }
+
+    private async Task<FlowPaymentAttempt?> WriteReceiptAsync(string? signature,
+        Func<FireblocksDbContext, Task<FlowPaymentAttempt?>> update, CancellationToken ct)
+    {
+        await using var strategyContext = await contextFactory.CreateDbContextAsync(ct);
+        return await strategyContext.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            // Retry the whole unit with a fresh context, never statements that
+            // could lose the lock or replay half of a claim/reservation commit.
+            await using var context = await contextFactory.CreateDbContextAsync(ct);
+            await using var transaction = await context.Database.BeginTransactionAsync(ct);
+            await LockSignatureAsync(context, signature, ct);
+            var current = await update(context);
+            if (current is null) return null;
+            try
+            {
+                await context.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException) { return null; }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } ||
+                context.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite") { return null; }
+            return current;
+        });
+    }
+
+    private static Task LockSignatureAsync(FireblocksDbContext context, string? signature, CancellationToken ct)
+    {
+        // SQLite is only a fixture provider; production always uses PostgreSQL.
+        if (signature is null || context.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return Task.CompletedTask;
+        var key = ReceiptLockKey(signature);
+        return context.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
+
+    public static string ReceiptLockKey(string signature) => "fireblocks-receipt:" + SolanaReceiptProof.Mainnet + ":" + signature;
+
+    private sealed class ReceiptLease(FireblocksDbContext context, IDbContextTransaction transaction) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await transaction.DisposeAsync();
+            await context.DisposeAsync();
+        }
     }
 
     public async Task<bool> HasReceiptAuthorizationAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence,
