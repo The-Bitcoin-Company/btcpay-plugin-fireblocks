@@ -334,7 +334,7 @@ public class FlowReconciliationServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LegacyAndFeeBearingAttemptsKeepShortPrincipalExactAndIdempotent(bool legacy)
+    public async Task LegacyPrincipalStaysExactButFeeBearingAttributionIsHeld(bool legacy)
     {
         var factory = TestDbContextFactory.Create();
         using var connection = factory.OwnedConnection;
@@ -351,6 +351,16 @@ public class FlowReconciliationServiceTests
         var service = Service(factory, Client(Snapshot(attempt, amount: "24.999999", atomic: "24999999")), recorder);
         await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
         await service.ReconcileOutstandingAsync();
+        if (!legacy)
+        {
+            Assert.Empty(recorder.Payments);
+            var held = (await repository.GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
+            Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, held.VerificationReason);
+            Assert.Equal("24999999", held.ReportedAmountAtomic);
+            Assert.Null(held.VerifiedAmountAtomic);
+            Assert.Equal(original, held.CreationRequest);
+            return;
+        }
         var payment = Assert.Single(recorder.Payments);
         Assert.Equal(24.999999m, payment.Evidence.TokenAmount);
         Assert.Equal("24999999", payment.Evidence.AmountAtomic);

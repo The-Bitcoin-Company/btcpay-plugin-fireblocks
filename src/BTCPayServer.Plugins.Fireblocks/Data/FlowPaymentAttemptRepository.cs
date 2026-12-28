@@ -250,7 +250,9 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         return current is not null && current.State == FlowAttemptState.Created &&
             SolanaReceiptRequest.BindingFor(current) == SolanaReceiptRequest.BindingFor(attempt) &&
             current.SettlementTransactionId == evidence.TransactionId && current.SettlementAmountAtomic == evidence.AmountAtomic &&
-            current.SettlementAmount == evidence.TokenAmount && current.VerificationState == ReceiptVerificationState.Verified &&
+            current.SettlementAmount == evidence.TokenAmount && current.RiskStatus == "cleared" &&
+            current.ProviderStatus is not ("cancelled" or "failed" or "abandoned") &&
+            current.VerificationState == ReceiptVerificationState.Verified &&
             current.ReceiptProof == serialized &&
             !await context.PaymentAttempts.AnyAsync(a => a.Id != attempt.Id &&
                 (a.SettlementTransactionId == evidence.TransactionId || a.ReportedSignature == evidence.TransactionId), cancellationToken) &&

@@ -72,6 +72,9 @@ internal static class ReceiptFixture
             Assert.Equal("rpc.example.test", request.RequestUri!.Host);
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
             var method = body["method"]!.GetValue<string>(); Methods.Add(method);
+            Assert.True(ct.CanBeCanceled);
+            if (mutation == "versionError") return new(HttpStatusCode.OK) { Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32015,\"message\":\"never-log-this\"}}") };
+            if (mutation == "duplicateJson") return new(HttpStatusCode.OK) { Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":1,\"result\":null}") };
             if (mutation == "outage") throw new HttpRequestException("sensitive-url-token-and-payload");
             if (mutation == "timeout") throw new TaskCanceledException("sensitive-url-token-and-payload");
             if (mutation == "redirect") return new(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://untrusted.test") } };
@@ -117,6 +120,24 @@ public sealed class SolanaReceiptVerifierTests
         Assert.Equal(amount, observation.VerifiedAmountAtomic);
         Assert.Equal(SolanaAddress.AssociatedTokenAccount(request.Destination), observation.Proof!.TokenAccount);
         Assert.Equal(new[] { "getGenesisHash", "getSignatureStatuses", "getTransaction" }, rpc.Methods);
+    }
+
+    [Fact]
+    public async Task LegacyTransferUsesNetDeltaNotPostBalanceAndKnownZeroIsNotUnknown()
+    {
+        var request = ReceiptFixture.Request();
+        var tx = ReceiptFixture.Transaction(request);
+        var data = new byte[9]; data[0] = 3; BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(1), 25000000);
+        var instruction = tx["transaction"]!["message"]!["instructions"]![0]!;
+        instruction["accounts"] = new JsonArray(1, 2, 0); instruction["data"] = Encoders.Base58.EncodeData(data);
+        tx["meta"]!["preTokenBalances"]![1]!["uiTokenAmount"]!["amount"] = "987654321";
+        tx["meta"]!["postTokenBalances"]![1]!["uiTokenAmount"]!["amount"] = "1012654321";
+        Assert.Equal(ReceiptVerificationState.Verified, (await ReceiptFixture.Verifier(new ReceiptFixture.Rpc(tx)).VerifyAsync(request)).State);
+        tx["meta"]!["postTokenBalances"]![1]!["uiTokenAmount"]!["amount"] = "987654321";
+        var zero = await ReceiptFixture.Verifier(new ReceiptFixture.Rpc(tx)).VerifyAsync(request);
+        Assert.Equal(ReceiptVerificationState.Held, zero.State); Assert.Equal("0", zero.VerifiedAmountAtomic); Assert.Null(zero.Proof);
+        tx["meta"]!["postTokenBalances"]![1]!["uiTokenAmount"]!["amount"] = "987654320";
+        Assert.Equal("-1", (await ReceiptFixture.Verifier(new ReceiptFixture.Rpc(tx)).VerifyAsync(request)).VerifiedAmountAtomic);
     }
 
     public static IEnumerable<object[]> InvalidReceipts() => new[] { "signature", "secondarySignature", "version", "failed", "timeMissing",
@@ -185,6 +206,8 @@ public sealed class SolanaReceiptVerifierTests
     [InlineData("finality", ReceiptVerificationState.Pending, ReceiptReason.NotFinalized)]
     [InlineData("pruned", ReceiptVerificationState.Pending, ReceiptReason.NotFinalized)]
     [InlineData("network", ReceiptVerificationState.Held, ReceiptReason.WrongNetwork)]
+    [InlineData("versionError", ReceiptVerificationState.Held, ReceiptReason.UnsupportedTransaction)]
+    [InlineData("duplicateJson", ReceiptVerificationState.Held, ReceiptReason.UnsupportedTransaction)]
     public async Task UnavailableFinalityAndNetworkHaveSafeBoundedResults(string mutation, ReceiptVerificationState state, ReceiptReason reason)
     {
         var request = ReceiptFixture.Request(); var rpc = new ReceiptFixture.Rpc(ReceiptFixture.Transaction(request), mutation);
@@ -211,6 +234,18 @@ public sealed class SolanaReceiptVerifierTests
         Assert.Equal(reason, verifier.ConfigurationError);
         Assert.Equal(reason, (await verifier.VerifyAsync(request)).Reason);
         Assert.Equal(0, rpc.Calls);
+    }
+
+    [Fact]
+    public async Task MerchantFeeAttributionCannotBeProvedByOneNetDelta()
+    {
+        var request = ReceiptFixture.Request() with { MerchantFeeConfigured = true };
+        var tx = ReceiptFixture.Transaction(request); var rpc = new ReceiptFixture.Rpc(tx);
+        var result = await ReceiptFixture.Verifier(rpc).VerifyAsync(request);
+        Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, result.Reason);
+        Assert.Equal(ReceiptVerificationState.Held, result.State); Assert.Null(result.VerifiedAmountAtomic); Assert.Equal(0, rpc.Calls);
+        Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported,
+            SolanaReceiptVerifier.ValidateTransaction(JsonSerializer.SerializeToElement(tx), request, ReceiptFixture.Now).Reason);
     }
 
     [Theory]

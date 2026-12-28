@@ -133,7 +133,9 @@ public sealed class FlowReconciliationService(
         if (error is not null || evidence is null)
         {
             attempt.Error = PaymentDiagnostic(snapshot) + " " + error;
-            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
+            await SaveUnverifiedAsync(attempt, error is null
+                ? new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider)
+                : new(ReceiptVerificationState.Held, ReceiptReason.ProviderEvidenceHeld), Reported(snapshot), cancellationToken);
             return;
         }
 
@@ -141,9 +143,15 @@ public sealed class FlowReconciliationService(
         if (FlowPaymentAttemptRepository.TryProfile(attempt, out var profile, out _) && !profile.UseBaseSepoliaTestnet)
         {
             if (!await repository.RegisterReceiptCandidateAsync(attempt, evidence, timeProvider.GetUtcNow(), cancellationToken)) return;
-            var observation = receiptVerifier is null
-                ? new SolanaReceiptObservation(ReceiptVerificationState.Pending, ReceiptReason.ConfigurationMissing)
-                : await receiptVerifier.VerifyAsync(SolanaReceiptRequest.Create(attempt, evidence), cancellationToken);
+            var receiptRequest = SolanaReceiptRequest.Create(attempt, evidence);
+            // A single ATA delta cannot distinguish principal from an opted-in fee
+            // to the same address. Keep the immutable fee request; never subtract an
+            // assumed fee or accept an indistinguishable total as principal.
+            var observation = receiptRequest.MerchantFeeConfigured
+                ? new SolanaReceiptObservation(ReceiptVerificationState.Held, ReceiptReason.MerchantFeeAttributionUnsupported)
+                : receiptVerifier is null
+                    ? new SolanaReceiptObservation(ReceiptVerificationState.Pending, ReceiptReason.ConfigurationMissing)
+                    : await receiptVerifier.VerifyAsync(receiptRequest, cancellationToken);
             proof = observation.Proof;
             if (observation.State != ReceiptVerificationState.Verified || proof is null || !proof.Matches(attempt, evidence))
             {
@@ -198,13 +206,19 @@ public sealed class FlowReconciliationService(
     private async Task SaveUnverifiedAsync(FlowPaymentAttempt attempt, SolanaReceiptObservation observation,
         string? reportedAmount, CancellationToken ct)
     {
-        if (FlowPaymentAttemptRepository.TryProfile(attempt, out var profile, out _) && !profile.UseBaseSepoliaTestnet)
+        if (!FlowPaymentAttemptRepository.TryProfile(attempt, out var profile, out _) || !profile.UseBaseSepoliaTestnet)
             await repository.ObserveReceiptAsync(attempt, observation, reportedAmount, timeProvider.GetUtcNow(), ct);
         await repository.UpdateReconciliationDiagnosticAsync(attempt, ct);
     }
 
-    private static string? Reported(FlowSnapshot snapshot) =>
-        TryParseAmount(snapshot.Settlement?.Amount, snapshot.Settlement?.AmountAtomic, out _, out var atomic) ? atomic : null;
+    private static string? Reported(FlowSnapshot snapshot)
+    {
+        var supplied = snapshot.Settlement?.AmountAtomic;
+        if (supplied is { Length: > 0 and <= 78 } &&
+            BigInteger.TryParse(supplied, NumberStyles.None, CultureInfo.InvariantCulture, out var units) && units >= 0)
+            return units.ToString(CultureInfo.InvariantCulture);
+        return TryParseAmount(snapshot.Settlement?.Amount, null, out _, out var atomic) ? atomic : null;
+    }
 
     private static string? ValidateBinding(FlowPaymentAttempt attempt, FlowSnapshot snapshot)
     {

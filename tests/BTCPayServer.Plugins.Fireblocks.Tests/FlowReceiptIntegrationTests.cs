@@ -89,6 +89,30 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         Assert.Equal(1, received); Assert.Equal(1, settled);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MerchantFeeCannotBeInferredFromAnOtherwiseValidSingleTransfer(bool feeEnabled)
+    {
+        await using var scenario = await ReceiptScenario.Create(database, merchantFee: feeEnabled);
+        var events = new List<string>();
+        using var subscription = scenario.Events.Subscribe<InvoiceEvent>(e => events.Add(e.Name));
+        await scenario.Service(scenario.Verifier()).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        var current = await scenario.Current();
+        Assert.Equal(scenario.Attempt.CreationRequest, current.CreationRequest);
+        if (feeEnabled)
+        {
+            Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, current.VerificationReason);
+            Assert.Equal("25000000", current.ReportedAmountAtomic); Assert.Null(current.VerifiedAmountAtomic);
+            Assert.Null(current.SettlementTransactionId); await scenario.AssertNoPayment(); Assert.Empty(events);
+            var candidate = await scenario.Current(); ReserveFields(candidate, scenario.Evidence());
+            var forged = FakeReceiptVerifier.Proof(candidate, scenario.Evidence());
+            Assert.False(await scenario.Repository.ReserveSettlementAsync(candidate, forged));
+            Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(candidate, scenario.Evidence(), forged));
+        }
+        else Assert.Equal(FlowAttemptState.Settled, current.State);
+    }
+
     [Fact]
     public async Task OutageBackoffSurvivesRestartThenVerificationReleasesExactDeliveredAmountNotInvoicePrice()
     {
@@ -161,6 +185,8 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         await using var scenario = await ReceiptScenario.Create(database);
         var evidence = scenario.Evidence();
         var proof = (await scenario.Verifier().VerifyAsync(SolanaReceiptRequest.Create(scenario.Attempt, evidence))).Proof!;
+        var candidate = await scenario.Current(); ReserveFields(candidate, evidence);
+        Assert.False(await scenario.Repository.ReserveSettlementAsync(candidate, null));
         Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(scenario.Attempt, evidence, null));
         Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(scenario.Attempt, evidence, proof));
         await scenario.AssertNoPayment();
@@ -225,6 +251,35 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         await competing.Service(competing.Verifier()).ReconcileAsync(competing.Attempt.StoreId, competing.Attempt.FlowId!);
         await competing.AssertNoPayment();
         Assert.Equal(ReceiptReason.SignatureConflict, (await competing.Current()).VerificationReason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreUpgradeReservationsNeedNewProofAndDuplicateLegacyTombstoneNeverCredits(bool conflicted)
+    {
+        await using var scenario = await ReceiptScenario.Create(database);
+        await using (var flow = database.CreateDbContext())
+        {
+            await flow.PaymentAttempts.Where(a => a.Id == scenario.Attempt.Id).ExecuteUpdateAsync(u =>
+                u.SetProperty(a => a.SettlementTransactionId, scenario.TransactionId)
+                 .SetProperty(a => a.SettlementAmountAtomic, "25000000").SetProperty(a => a.SettlementAmount, 25m));
+            flow.ReceiptClaims.Add(new FlowReceiptClaim { Network = SolanaReceiptProof.Mainnet,
+                Signature = scenario.TransactionId, AttemptId = conflicted ? null : scenario.Attempt.Id });
+            await flow.SaveChangesAsync();
+        }
+        var unavailable = ReceiptFixture.Verifier(new ReceiptFixture.Rpc(scenario.Transaction, "outage"));
+        await scenario.Service(unavailable).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        await scenario.AssertNoPayment(); Assert.Null((await scenario.Current()).ReceiptProof);
+        await scenario.Service(scenario.Verifier()).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        var current = await scenario.Current();
+        if (conflicted)
+        {
+            await scenario.AssertNoPayment(); Assert.Equal(ReceiptReason.SignatureConflict, current.VerificationReason);
+            await using var flow = database.CreateDbContext();
+            await flow.ReceiptClaims.Where(c => c.Signature == scenario.TransactionId).ExecuteDeleteAsync();
+        }
+        else Assert.Equal(FlowAttemptState.Settled, current.State);
     }
 
     [Fact]
@@ -303,10 +358,11 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         public JsonObject Transaction { get; private set; } = null!;
         public string TransactionId { get; set; } = "";
         private string amount = "";
-        public static async Task<ReceiptScenario> Create(ResetDatabase database, string amount = "25000000", byte owner = 3, bool inner = false, string? signature = null)
+        public static async Task<ReceiptScenario> Create(ResetDatabase database, string amount = "25000000", byte owner = 3, bool inner = false, string? signature = null, bool merchantFee = false)
         {
             var s = new ReceiptScenario(database) { amount = amount, TransactionId = signature ?? EncodedUniqueSignature() };
             s.Config.SolanaDestinationAddress = ReceiptFixture.Address(owner);
+            s.Config.MerchantFeeEnabled = merchantFee;
             var id = Guid.NewGuid().ToString("N");
             s.Attempt = new FlowPaymentAttempt { Id = "a-" + id, StoreId = "s-" + id, InvoiceId = "i-" + id, AttemptNumber = 1,
                 FlowId = "f-" + id, ApiEndpoint = s.Config.ApiEndpoint, EnvironmentId = s.Config.EnvironmentId,

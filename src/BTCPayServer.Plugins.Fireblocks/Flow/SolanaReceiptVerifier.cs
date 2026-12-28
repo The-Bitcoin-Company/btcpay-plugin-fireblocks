@@ -32,6 +32,7 @@ public sealed class SolanaReceiptVerifier : ISolanaReceiptVerifier
 
     public async Task<SolanaReceiptObservation> VerifyAsync(SolanaReceiptRequest request, CancellationToken cancellationToken = default)
     {
+        if (request.MerchantFeeConfigured) return Held(ReceiptReason.MerchantFeeAttributionUnsupported);
         if (ConfigurationError is { } configError) return Pending(configError);
         if (!SolanaAddress.IsCanonical(request.Signature, 64)) return Held(ReceiptReason.InvalidSignature);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -103,6 +104,7 @@ public sealed class SolanaReceiptVerifier : ISolanaReceiptVerifier
     private static SolanaReceiptObservation Validate(JsonElement tx, SolanaReceiptRequest request, DateTimeOffset now)
     {
         RejectDuplicateProperties(tx);
+        if (request.MerchantFeeConfigured) return Held(ReceiptReason.MerchantFeeAttributionUnsupported);
         if (!SolanaAddress.IsCanonical(request.Signature, 64)) return Held(ReceiptReason.InvalidSignature);
         if (!SolanaAddress.IsCanonical(request.Destination, 32)) return Held(ReceiptReason.UnsupportedDestination);
         if (!Atomic(request.AmountAtomic, out var claimed) || claimed == 0) return Held(ReceiptReason.AmountMismatch);

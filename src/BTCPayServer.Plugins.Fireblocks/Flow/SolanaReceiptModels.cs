@@ -13,14 +13,26 @@ public enum ReceiptReason
     AwaitingProvider, ConfigurationMissing, ConfigurationInvalid, RpcUnavailable, NotFinalized,
     InvalidSignature, WrongNetwork, UnsupportedTransaction, FailedTransaction, IncompleteMetadata,
     StaleTransaction, UncertainTime, UnsupportedDestination, AtaCreationUnsupported,
-    WrongAssetOrOwner, AmbiguousMovements, AmountMismatch, BindingChanged, SignatureConflict, FinalizedReceipt
+    WrongAssetOrOwner, AmbiguousMovements, AmountMismatch, BindingChanged, SignatureConflict, FinalizedReceipt,
+    ProviderEvidenceHeld, MerchantFeeAttributionUnsupported
 }
 
 public sealed record SolanaReceiptRequest(string AttemptId, string Binding, string Signature,
-    string Destination, string AmountAtomic, DateTimeOffset CreatedAt)
+    string Destination, string AmountAtomic, DateTimeOffset CreatedAt, bool MerchantFeeConfigured = false)
 {
     public static SolanaReceiptRequest Create(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) =>
-        new(attempt.Id, BindingFor(attempt), evidence.TransactionId, evidence.Destination, evidence.AmountAtomic, attempt.CreatedAt);
+        new(attempt.Id, BindingFor(attempt), evidence.TransactionId, evidence.Destination, evidence.AmountAtomic,
+            new DateTimeOffset(attempt.CreatedAt.ToUniversalTime().Ticks / 10 * 10, TimeSpan.Zero), HasMerchantFee(attempt));
+
+    private static bool HasMerchantFee(FlowPaymentAttempt attempt)
+    {
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(attempt.CreationRequest);
+            return json.RootElement.TryGetProperty("feeConfig", out var fee) && fee.ValueKind != System.Text.Json.JsonValueKind.Null;
+        }
+        catch (System.Text.Json.JsonException) { return true; }
+    }
 
     public static string BindingFor(FlowPaymentAttempt attempt) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         System.Text.Json.JsonSerializer.Serialize(new { attempt.Id, attempt.StoreId, attempt.InvoiceId,
@@ -35,7 +47,7 @@ public sealed record SolanaReceiptProof(SolanaReceiptRequest Request, string Net
 {
     public const string Mainnet = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
     public bool Matches(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) =>
-        Network == Mainnet && Request == SolanaReceiptRequest.Create(attempt, evidence) &&
+        Network == Mainnet && !Request.MerchantFeeConfigured && Request == SolanaReceiptRequest.Create(attempt, evidence) &&
         AmountAtomic == evidence.AmountAtomic && Slot > 0 && BlockTime > attempt.CreatedAt &&
         ulong.TryParse(AmountAtomic, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) && amount > 0;
 }
