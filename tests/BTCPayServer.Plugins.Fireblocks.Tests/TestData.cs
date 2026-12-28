@@ -58,6 +58,30 @@ internal sealed class FakeFlowApiClient : IFlowApiClient
     }
 }
 
+// Existing Flow policy tests inject receipt evidence explicitly; dedicated RPC tests
+// below exercise the real parser/transport with synthetic finalized transactions.
+internal sealed class FakeReceiptVerifier : ISolanaReceiptVerifier
+{
+    public ReceiptReason? ConfigurationError { get; set; }
+    public Func<SolanaReceiptRequest, SolanaReceiptObservation>? Handler { get; set; }
+    public int Calls { get; private set; }
+    public Task<SolanaReceiptObservation> VerifyAsync(SolanaReceiptRequest request, CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        return Task.FromResult(Handler?.Invoke(request) ?? new SolanaReceiptObservation(ReceiptVerificationState.Verified,
+            ReceiptReason.FinalizedReceipt, request.AmountAtomic, Proof(request)));
+    }
+    public static SolanaReceiptProof Proof(SolanaReceiptRequest request) => new(request, SolanaReceiptProof.Mainnet,
+        SolanaAddress.AssociatedTokenAccount(request.Destination), request.AmountAtomic, 42, request.CreatedAt.AddSeconds(3));
+    public static SolanaReceiptProof Proof(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) => Proof(SolanaReceiptRequest.Create(attempt, evidence));
+    public static SolanaReceiptProof ReservationProof(FlowPaymentAttempt attempt)
+    {
+        FlowPaymentAttemptRepository.TryProfile(attempt, out _, out var destination);
+        return Proof(attempt, new FlowSettlementEvidence(attempt.SettlementTransactionId!, "", attempt.SettlementAmountAtomic!,
+            attempt.SettlementAmount!.Value, default, destination, attempt.SettlementCompletedAt));
+    }
+}
+
 internal sealed class FakeTimeProvider(DateTimeOffset now) : TimeProvider
 {
     public DateTimeOffset Now { get; private set; } = now;

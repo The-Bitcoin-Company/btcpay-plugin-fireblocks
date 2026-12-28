@@ -16,7 +16,8 @@ public sealed class FlowReconciliationService(
     IFlowPaymentRecorder paymentRecorder,
     TimeProvider timeProvider,
     ILogger<FlowReconciliationService> logger,
-    IFireblocksStoreGuard? storeGuard = null) : IFlowReconciliationService
+    IFireblocksStoreGuard? storeGuard = null,
+    ISolanaReceiptVerifier? receiptVerifier = null) : IFlowReconciliationService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _attemptLocks = new(StringComparer.Ordinal);
@@ -51,6 +52,7 @@ public sealed class FlowReconciliationService(
         var attempts = await repository.ListOutstandingAsync(500, cancellationToken);
         foreach (var attempt in attempts)
         {
+            if (attempt.VerificationRetryAt > timeProvider.GetUtcNow()) continue;
             try
             {
                 await ReconcileAsync(attempt.StoreId, attempt.FlowId!, cancellationToken);
@@ -104,7 +106,7 @@ public sealed class FlowReconciliationService(
         if (bindingError is not null)
         {
             attempt.Error = bindingError;
-            await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.BindingChanged), Reported(snapshot), cancellationToken);
             return;
         }
         if (snapshot.Status is "cancelled" or "expired" or "failed" &&
@@ -113,6 +115,7 @@ public sealed class FlowReconciliationService(
         {
             attempt.State = snapshot.Status == "failed" ? FlowAttemptState.Failed : FlowAttemptState.Cancelled;
             attempt.Error = "Provider confirmed terminal execution without reported payment or settlement. Late deposits still require manual accounting.";
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
             await repository.UpdateReconciliationTerminalAsync(attempt, cancellationToken);
             // A prior reservation still prevents a terminal transition.
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
@@ -122,7 +125,7 @@ public sealed class FlowReconciliationService(
             snapshot.Status == "expired" && snapshot.Execution?.Status != "source_confirmed")
         {
             attempt.Error = PaymentDiagnostic(snapshot);
-            await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
             return;
         }
 
@@ -130,8 +133,28 @@ public sealed class FlowReconciliationService(
         if (error is not null || evidence is null)
         {
             attempt.Error = PaymentDiagnostic(snapshot) + " " + error;
-            await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
             return;
+        }
+
+        SolanaReceiptProof? proof = null;
+        if (FlowPaymentAttemptRepository.TryProfile(attempt, out var profile, out _) && !profile.UseBaseSepoliaTestnet)
+        {
+            if (!await repository.RegisterReceiptCandidateAsync(attempt, evidence, timeProvider.GetUtcNow(), cancellationToken)) return;
+            var observation = receiptVerifier is null
+                ? new SolanaReceiptObservation(ReceiptVerificationState.Pending, ReceiptReason.ConfigurationMissing)
+                : await receiptVerifier.VerifyAsync(SolanaReceiptRequest.Create(attempt, evidence), cancellationToken);
+            proof = observation.Proof;
+            if (observation.State != ReceiptVerificationState.Verified || proof is null || !proof.Matches(attempt, evidence))
+            {
+                attempt.Error = "Settlement receipt is not verified; reconciliation or operator review is required.";
+                await SaveUnverifiedAsync(attempt, observation.State == ReceiptVerificationState.Verified
+                    ? new(ReceiptVerificationState.Held, ReceiptReason.BindingChanged) : observation,
+                    evidence.AmountAtomic, cancellationToken);
+                return;
+            }
+            // Never backdate a late on-chain arrival using a provider timestamp.
+            if (proof.BlockTime > evidence.ReceivedAt) evidence = evidence with { ReceivedAt = proof.BlockTime };
         }
 
         // Reserve one transaction and amount for this Flow before calling BTCPay.
@@ -141,14 +164,14 @@ public sealed class FlowReconciliationService(
         attempt.SettlementAmountAtomic = evidence.AmountAtomic;
         attempt.SettlementAmount = evidence.TokenAmount;
         attempt.SettlementCompletedAt = evidence.CompletedAt;
-        if (!await repository.ReserveSettlementAsync(attempt, cancellationToken))
+        if (!await repository.ReserveSettlementAsync(attempt, proof, cancellationToken))
         {
             attempt.Error = "Settlement reservation conflicts with current evidence or terminal state; recovery remains scheduled.";
-            await repository.UpdateReconciliationDiagnosticAsync(attempt, CancellationToken.None);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.SignatureConflict), evidence.AmountAtomic, CancellationToken.None);
             return;
         }
 
-        var result = await paymentRecorder.RecordAsync(attempt, evidence, cancellationToken);
+        var result = await paymentRecorder.RecordAsync(attempt, evidence, proof, cancellationToken);
         if (result is FlowPaymentRecordResult.Recorded or FlowPaymentRecordResult.AlreadyRecorded)
         {
             attempt.State = FlowAttemptState.Settled;
@@ -169,8 +192,19 @@ public sealed class FlowReconciliationService(
     {
         attempt.LastReconciledAt = timeProvider.GetUtcNow();
         attempt.Error = FlowApiClient.RedactSecrets(error, config?.ApiCredential, config?.WebhookSecret);
-        await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
+        await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider), null, cancellationToken);
     }
+
+    private async Task SaveUnverifiedAsync(FlowPaymentAttempt attempt, SolanaReceiptObservation observation,
+        string? reportedAmount, CancellationToken ct)
+    {
+        if (FlowPaymentAttemptRepository.TryProfile(attempt, out var profile, out _) && !profile.UseBaseSepoliaTestnet)
+            await repository.ObserveReceiptAsync(attempt, observation, reportedAmount, timeProvider.GetUtcNow(), ct);
+        await repository.UpdateReconciliationDiagnosticAsync(attempt, ct);
+    }
+
+    private static string? Reported(FlowSnapshot snapshot) =>
+        TryParseAmount(snapshot.Settlement?.Amount, snapshot.Settlement?.AmountAtomic, out _, out var atomic) ? atomic : null;
 
     private static string? ValidateBinding(FlowPaymentAttempt attempt, FlowSnapshot snapshot)
     {

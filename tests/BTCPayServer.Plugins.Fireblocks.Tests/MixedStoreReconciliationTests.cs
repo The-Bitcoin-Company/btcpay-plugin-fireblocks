@@ -166,7 +166,7 @@ public sealed class MixedStoreReconciliationTests(ResetDatabase database) : ICla
             var client = new FlowApiClient(new HttpClient(new ReadHandler(scenario)));
             scenario.Reconciliation = new FlowReconciliationService(repo, configs, client, scenario.Recorder,
                 new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance,
-                new FireblocksStoreGuard(database.Stores, database, new HttpContextAccessor()));
+                new FireblocksStoreGuard(database.Stores, database, new HttpContextAccessor()), new FakeReceiptVerifier());
             scenario.Webhooks = new FlowWebhookService(configs, repo, scenario.Reconciliation, new FakeTimeProvider(Now), NullLogger<FlowWebhookService>.Instance);
             await scenario.EditSepoliaDestinationAndEndpoint();
             return scenario;
@@ -267,13 +267,13 @@ public sealed class MixedStoreReconciliationTests(ResetDatabase database) : ICla
     private sealed class Recorder(Owner[] owners, FireblocksPaymentMethodHandler handler) : IFlowPaymentRecorder
     {
         public List<(string StoreId, string InvoiceId, FireblocksPaymentDetails Details)> Payments { get; } = [];
-        public Task<FlowPaymentRecordResult> RecordAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, CancellationToken cancellationToken = default)
+        public Task<FlowPaymentRecordResult> RecordAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, SolanaReceiptProof? proof, CancellationToken cancellationToken = default)
         {
             var owner = Assert.Single(owners.Where(o => o.Payment.Id == attempt.Id));
             Assert.Equal(owner.Store.Id, attempt.StoreId);
             Assert.Equal(owner.Payment.InvoiceId, attempt.InvoiceId);
             var invoice = new InvoiceEntity { Id = attempt.InvoiceId, StoreId = attempt.StoreId, Currency = "USD", Price = 2m };
-            var data = BtcPayFlowPaymentRecorder.CreatePaymentData(invoice, attempt, evidence, handler);
+            var data = BtcPayFlowPaymentRecorder.CreatePaymentData(invoice, attempt, evidence, handler, proof);
             Assert.Equal(owner.Payment.InvoiceId, data.InvoiceDataId);
             var details = data.GetBlob().GetDetails<FireblocksPaymentDetails>(handler);
             Assert.Equal(owner.Config.SolanaDestinationAddress, details.Destination);

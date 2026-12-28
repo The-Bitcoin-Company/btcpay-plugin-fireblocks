@@ -36,6 +36,7 @@ public sealed class FireblocksPaymentDetails
     public decimal RequestedUsd { get; init; }
     public decimal? CreditedUsd { get; init; }
     public long? SettlementCompletedAt { get; init; }
+    public string? ReceiptProof { get; init; }
 }
 
 public sealed class FireblocksPaymentMethodHandler(

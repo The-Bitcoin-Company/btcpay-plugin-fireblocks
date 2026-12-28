@@ -22,8 +22,8 @@ public class FlowPaymentConcurrencyTests
         var factory = new TestDbContextFactory(options);
         var client = new ConcurrentFlowClient();
         var now = new DateTimeOffset(2026, 10, 31, 12, 0, 0, TimeSpan.Zero);
-        var first = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(now));
-        var second = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(now));
+        var first = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(now), receiptVerifier: new FakeReceiptVerifier());
+        var second = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(now), receiptVerifier: new FakeReceiptVerifier());
 
         var tasks = new[]
         {
@@ -55,8 +55,8 @@ public class FlowPaymentConcurrencyTests
         second.SettlementAmount = 2m;
 
         var results = await Task.WhenAll(
-            repository.ReserveSettlementAsync(first),
-            new FlowPaymentAttemptRepository(factory).ReserveSettlementAsync(second));
+            repository.ReserveSettlementAsync(first, FakeReceiptVerifier.ReservationProof(first)),
+            new FlowPaymentAttemptRepository(factory).ReserveSettlementAsync(second, FakeReceiptVerifier.ReservationProof(second)));
 
         Assert.Single(results, result => result);
         var persisted = await repository.GetByFlowIdAsync("store", "flow-1");
@@ -74,7 +74,7 @@ public class FlowPaymentConcurrencyTests
         settled!.SettlementTransactionId = "tx-settled";
         settled.SettlementAmountAtomic = "25000000";
         settled.SettlementAmount = 25m;
-        Assert.True(await repository.ReserveSettlementAsync(settled));
+        Assert.True(await repository.ReserveSettlementAsync(settled, FakeReceiptVerifier.ReservationProof(settled)));
         settled.State = FlowAttemptState.Settled;
         await repository.FinalizeSettlementAsync(settled);
 
@@ -85,7 +85,7 @@ public class FlowPaymentConcurrencyTests
         stale.SettlementTransactionId = "tx-other";
         stale.SettlementAmountAtomic = "1";
         stale.SettlementAmount = 0.000001m;
-        Assert.False(await new FlowPaymentAttemptRepository(factory).ReserveSettlementAsync(stale));
+        Assert.False(await new FlowPaymentAttemptRepository(factory).ReserveSettlementAsync(stale, FakeReceiptVerifier.ReservationProof(stale)));
 
         var persisted = await repository.GetByFlowIdAsync("store", "flow-1");
         Assert.Equal(FlowAttemptState.Settled, persisted!.State);
@@ -105,7 +105,7 @@ public class FlowPaymentConcurrencyTests
         reserved!.SettlementTransactionId = "tx-settled";
         reserved.SettlementAmountAtomic = "25000000";
         reserved.SettlementAmount = 25m;
-        Assert.True(await repository.ReserveSettlementAsync(reserved));
+        Assert.True(await repository.ReserveSettlementAsync(reserved, FakeReceiptVerifier.ReservationProof(reserved)));
 
         var staleTerminal = await repository.GetByFlowIdAsync("store", "flow-1");
         staleTerminal!.State = FlowAttemptState.Cancelled;
@@ -145,7 +145,7 @@ public class FlowPaymentConcurrencyTests
         ApiEndpoint = "https://app.dynamic.test/api/v0",
         EnvironmentId = "env_test",
         RequestedUsd = 25m,
-        CreationRequest = "{}",
+        CreationRequest = System.Text.Json.JsonSerializer.Serialize(FlowPaymentRequestFactory.Create(TestData.Config(), "invoice", "attempt-1", 25m, 900)),
         State = FlowAttemptState.Created,
         FlowId = "flow-1"
     };

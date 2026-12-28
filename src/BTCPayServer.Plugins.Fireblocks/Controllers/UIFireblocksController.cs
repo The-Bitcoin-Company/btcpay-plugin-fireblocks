@@ -23,7 +23,8 @@ public sealed class UIFireblocksController(
     IFireblocksStoreGuard? storeGuard = null,
     IFlowReconciliationService? reconciliation = null,
     IFlowPaymentAttemptRepository? attempts = null,
-    StoreWalletService? wallets = null) : Controller
+    StoreWalletService? wallets = null,
+    ISolanaReceiptVerifier? receiptVerifier = null) : Controller
 {
     // External plugin Razor views compile under /Views, not the host's area path.
     private const string ConfigureView = "/Views/UIFireblocks/Configure.cshtml";
@@ -35,6 +36,19 @@ public sealed class UIFireblocksController(
         var stored = CurrentStore.GetPaymentMethodConfig(handler.PaymentMethodId);
         var config = stored is null ? new FireblocksStoreConfig() : handler.ParsePaymentMethodConfig(stored);
         return await SettingsView(config);
+    }
+
+    // Cookie + owning-store settings policy applies to this read-only diagnostic
+    // projection as well. Never return the attempt entity/provider error/request.
+    [HttpGet("receipts/{invoiceId}")]
+    public async Task<IActionResult> Receipts(string invoiceId)
+    {
+        if (attempts is null) return NotFound();
+        var history = await attempts.ListAsync(CurrentStore.Id, invoiceId, HttpContext.RequestAborted);
+        return Json(history.Select(a => new FlowReceiptVerificationResult(a.Id,
+            a.VerificationObservedAt is null ? "not_observed" : a.VerificationState.ToString().ToLowerInvariant(),
+            a.VerificationReason.ToString(), a.VerificationObservedAt, a.VerificationRevision,
+            a.ReportedAmountAtomic, a.VerifiedAmountAtomic, a.VerificationRetryAt)));
     }
 
     [HttpPost]
@@ -123,6 +137,8 @@ public sealed class UIFireblocksController(
     private async Task<ViewResult> SettingsView(FireblocksStoreConfig config, FireblocksStoreConfigViewModel? model = null)
     {
         model ??= ToViewModel(config, CurrentStore);
+        ViewData["ReceiptConfigurationError"] = !config.UseBaseSepoliaTestnet &&
+            (receiptVerifier is null || receiptVerifier.ConfigurationError is not null);
         model.ResetStatus = storeGuard is null ? FireblocksResetStatus.Empty :
             await storeGuard.GetResetStatusAsync(CurrentStore.Id, HttpContext.RequestAborted);
         model.SetupId = config.SetupId;

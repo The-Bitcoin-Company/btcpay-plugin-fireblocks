@@ -47,6 +47,18 @@ public static class FireblocksServiceCollectionExtensions
                     allowLocal ? LocalFlowHttpClient : FlowHttpClient),
                 allowLocalEndpoints: allowLocal);
         });
+        // Host-controlled HTTPS only. No local-fake exception and no HTTP logging:
+        // RPC providers commonly put credentials in the path or query string.
+        services.AddHttpClient(SolanaReceiptVerifier.HttpClientName, client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+            client.MaxResponseContentBufferSize = 512 * 1024;
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        { AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(5) })
+            .RemoveAllLoggers().UseSSRFProtection();
+        services.TryAddSingleton<ISolanaReceiptVerifier>(provider => new SolanaReceiptVerifier(
+            provider.GetRequiredService<IHttpClientFactory>().CreateClient(SolanaReceiptVerifier.HttpClientName),
+            provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IFlowPaymentAttemptRepository, FlowPaymentAttemptRepository>();
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IFlowStoreConfigurationProvider, FlowStoreConfigurationProvider>();

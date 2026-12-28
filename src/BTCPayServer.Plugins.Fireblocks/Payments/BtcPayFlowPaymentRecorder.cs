@@ -22,6 +22,7 @@ public interface IFlowPaymentRecorder
     Task<FlowPaymentRecordResult> RecordAsync(
         FlowPaymentAttempt attempt,
         FlowSettlementEvidence evidence,
+        SolanaReceiptProof? proof,
         CancellationToken cancellationToken = default);
 }
 
@@ -29,13 +30,16 @@ public sealed class BtcPayFlowPaymentRecorder(
     InvoiceRepository invoiceRepository,
     PaymentService paymentService,
     FireblocksPaymentMethodHandler handler,
-    EventAggregator eventAggregator) : IFlowPaymentRecorder
+    EventAggregator eventAggregator,
+    IFlowPaymentAttemptRepository? attempts = null) : IFlowPaymentRecorder
 {
     public async Task<FlowPaymentRecordResult> RecordAsync(
         FlowPaymentAttempt attempt,
         FlowSettlementEvidence evidence,
+        SolanaReceiptProof? proof,
         CancellationToken cancellationToken = default)
     {
+        if (!HasExpectedCredit(attempt, evidence, proof)) return FlowPaymentRecordResult.Conflict;
         var invoice = await invoiceRepository.GetInvoice(attempt.InvoiceId);
         if (invoice is null || invoice.StoreId != attempt.StoreId ||
             !string.Equals(invoice.Currency, "USD", StringComparison.OrdinalIgnoreCase))
@@ -44,7 +48,7 @@ public sealed class BtcPayFlowPaymentRecorder(
         if (prompt is null || handler.ParsePaymentPromptDetails(prompt.Details).UseBaseSepoliaTestnet != Profile(attempt).UseBaseSepoliaTestnet)
             return FlowPaymentRecordResult.Conflict;
 
-        if (!HasExpectedCredit(attempt, evidence)) return FlowPaymentRecordResult.Conflict;
+        if (!HasExpectedCredit(attempt, evidence, proof)) return FlowPaymentRecordResult.Conflict;
         // Preserve the live USDC/1:1 policy. Test USD flows use direct USD credit;
         // their exact received USDC remains separate evidence, not a made-up rate.
         if (!Profile(attempt).UseBaseSepoliaTestnet)
@@ -62,14 +66,19 @@ public sealed class BtcPayFlowPaymentRecorder(
             }
         }
 
-        var paymentData = CreatePaymentData(invoice, attempt, evidence, handler);
+        var paymentData = CreatePaymentData(invoice, attempt, evidence, handler, proof);
+        // Final assertion after invoice/rate I/O, before AddPayment can write or publish.
+        // Production reconciliation holds the existing durable store-admission lease.
+        if (!Profile(attempt).UseBaseSepoliaTestnet && (attempts is null || proof is null ||
+            !await attempts.HasReceiptAuthorizationAsync(attempt, evidence, proof, cancellationToken)))
+            return FlowPaymentRecordResult.Conflict;
         var payment = await paymentService.AddPayment(paymentData, [evidence.TransactionId, attempt.FlowId!]);
         if (payment is null)
         {
             var refreshed = await invoiceRepository.GetInvoice(attempt.InvoiceId);
             var existing = refreshed?.GetPayments(false).SingleOrDefault(p =>
                 p.Id == evidence.TransactionId && p.PaymentMethodId == handler.PaymentMethodId);
-            if (existing is null || !IsMatchingPayment(existing, attempt, evidence, handler))
+            if (existing is null || !IsMatchingPayment(existing, attempt, evidence, handler, proof))
                 return FlowPaymentRecordResult.Conflict;
             // AddPayment may have committed before a crash prevented ReceivedPayment.
             // Wake the watcher idempotently so on-time accounting is reevaluated now.
@@ -87,9 +96,10 @@ public sealed class BtcPayFlowPaymentRecorder(
         PaymentEntity payment,
         FlowPaymentAttempt attempt,
         FlowSettlementEvidence evidence,
-        FireblocksPaymentMethodHandler handler)
+        FireblocksPaymentMethodHandler handler,
+        SolanaReceiptProof? proof = null)
     {
-        if (!HasExpectedCredit(attempt, evidence)) return false;
+        if (!HasExpectedCredit(attempt, evidence, proof)) return false;
         var testnet = Profile(attempt).UseBaseSepoliaTestnet;
         var expectedValue = testnet ? evidence.CreditedUsd!.Value : evidence.TokenAmount;
         if (payment.Value != expectedValue || !FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, payment.Destination, evidence.Destination))
@@ -108,10 +118,10 @@ public sealed class BtcPayFlowPaymentRecorder(
             FireblocksStoreConfig.AddressEquals(Profile(attempt).ChainName, details.TokenAddress, Profile(attempt).TokenAddress) && details.TokenDecimals == FireblocksStoreConfig.UsdcDecimals;
     }
 
-    private static bool HasExpectedCredit(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence) =>
+    private static bool HasExpectedCredit(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, SolanaReceiptProof? proof) =>
         Profile(attempt).UseBaseSepoliaTestnet
             ? evidence.CreditedUsd is > 0m && evidence.CreditedUsd == attempt.RequestedUsd
-            : evidence.CreditedUsd is null;
+            : evidence.CreditedUsd is null && proof is not null && proof.Matches(attempt, evidence);
 
     private static FireblocksStoreConfig Profile(FlowPaymentAttempt attempt)
     {
@@ -153,9 +163,10 @@ public sealed class BtcPayFlowPaymentRecorder(
         InvoiceEntity invoice,
         FlowPaymentAttempt attempt,
         FlowSettlementEvidence evidence,
-        FireblocksPaymentMethodHandler handler)
+        FireblocksPaymentMethodHandler handler,
+        SolanaReceiptProof? proof = null)
     {
-        if (!HasExpectedCredit(attempt, evidence)) throw new InvalidOperationException("Settlement has no bound accounting credit.");
+        if (!HasExpectedCredit(attempt, evidence, proof)) throw new InvalidOperationException("Settlement has no bound accounting credit.");
         var testnet = Profile(attempt).UseBaseSepoliaTestnet;
         var details = new FireblocksPaymentDetails
         {
@@ -172,7 +183,8 @@ public sealed class BtcPayFlowPaymentRecorder(
             Destination = evidence.Destination,
             RequestedUsd = attempt.RequestedUsd,
             CreditedUsd = evidence.CreditedUsd,
-            SettlementCompletedAt = evidence.CompletedAt?.ToUnixTimeSeconds()
+            SettlementCompletedAt = evidence.CompletedAt?.ToUnixTimeSeconds(),
+            ReceiptProof = proof is null ? null : System.Text.Json.JsonSerializer.Serialize(proof)
         };
         var blob = new PaymentBlob
         {
