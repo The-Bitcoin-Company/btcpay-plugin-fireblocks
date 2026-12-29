@@ -146,7 +146,7 @@ These questions do not block implementation, review or delivery of the non-relea
    Do not attach a source, request a quote or send funds during contract verification.
 2. Obtain provider-generated signed execution/risk/settlement **test** deliveries, verify raw-byte HMAC,
    and confirm event-ID stability on retries. The checked-in events are documentation examples only.
-3. Confirm actual Solana destination signatures, single-transfer/inner-instruction/ATA metadata and same-address principal/fee separation. Provider finality labels remain untrusted for credit; absent settlement hash, amount, metadata or `toChainName` stays unaccounted. Configure and review the independent trusted RPC path rather than inventing missing provider evidence.
+3. Confirm actual Solana destination signatures, routed outer/inner/ATA metadata (including v0 lookups and v1 static-key/config structure) and same-address principal/fee separation. Exact Flow-reported settlements are allowed with immutable fee config; additional fees require the narrow split pattern in the canonical receipt reference, never a feeUsd inference or assumed collection. Provider finality labels remain untrusted for credit; absent settlement hash, amount, metadata or `toChainName` stays unaccounted. Configure and review the independent trusted RPC path rather than inventing missing provider evidence.
 4. Confirm source restrictions/compliance obligations for unscreened exchange/deposit-address funding.
 5. Confirm the intended production region/endpoint, enterprise entitlement, CORS origins, token scope,
    webhook secret delivery/rotation, and tenant-specific screening policy with the provider.

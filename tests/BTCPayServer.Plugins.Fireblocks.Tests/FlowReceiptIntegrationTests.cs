@@ -36,7 +36,6 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
     [InlineData("unconfigured")]
     [InlineData("token2022")]
     [InlineData("instructionAmount")]
-    [InlineData("unrelatedDelta")]
     [InlineData("streamOutage")]
     public async Task UnverifiedWebhookAndPollPersistStatusWithZeroHostWritesOrEvents(string fault)
     {
@@ -97,7 +96,7 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MerchantFeeCannotBeInferredFromAnOtherwiseValidSingleTransfer(bool feeEnabled)
+    public async Task ExactReportedReceiptIsAcceptedWithOrWithoutImmutableFeeConfig(bool feeEnabled)
     {
         await using var scenario = await ReceiptScenario.Create(database, merchantFee: feeEnabled);
         var events = new List<string>();
@@ -105,17 +104,120 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         await scenario.Service(scenario.Verifier()).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
         var current = await scenario.Current();
         Assert.Equal(scenario.Attempt.CreationRequest, current.CreationRequest);
-        if (feeEnabled)
+        Assert.Equal(FlowAttemptState.Settled, current.State);
+        var proof = JsonSerializer.Deserialize<SolanaReceiptProof>(current.ReceiptProof!)!;
+        Assert.Equal("25000000", proof.Gross); Assert.Equal("0", proof.AdditionalFee);
+        Assert.True(proof.Matches(current, scenario.Evidence()));
+        Assert.Single(events, e => e == InvoiceEvent.ReceivedPayment);
+    }
+
+    [Theory]
+    [InlineData(false, "109999999", false)][InlineData(false, "110000000", true)][InlineData(false, "110000001", true)]
+    [InlineData(true, "110099999", false)][InlineData(true, "110100000", true)][InlineData(true, "110100001", true)]
+    public async Task GrossReviewBoundariesUseOriginalFeeEvenAfterSettingsChange(bool fee, string amount, bool review)
+    {
+        await using var scenario = await ReceiptScenario.Create(database, amount: amount, merchantFee: fee, invoiceUsd: 100m, feeBps: 10);
+        var original = scenario.Attempt.CreationRequest;
+        scenario.Config.MerchantFeeEnabled = !fee; scenario.Config.MerchantFeeBasisPoints = 20;
+        await scenario.Service(scenario.Verifier()).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        var current = await scenario.Current();
+        Assert.Equal(original, current.CreationRequest); Assert.Equal(amount, current.VerifiedAmountAtomic);
+        if (review)
         {
-            Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, current.VerificationReason);
-            Assert.Equal("25000000", current.ReportedAmountAtomic); Assert.Null(current.VerifiedAmountAtomic);
-            Assert.Null(current.SettlementTransactionId); await scenario.AssertNoPayment(); Assert.Empty(events);
-            var candidate = await scenario.Current(); ReserveFields(candidate, scenario.Evidence());
-            var forged = FakeReceiptVerifier.Proof(candidate, scenario.Evidence());
-            Assert.False(await scenario.Repository.ReserveSettlementAsync(candidate, forged));
-            Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(candidate, scenario.Evidence(), forged));
+            Assert.Equal(ReceiptReason.OverpaymentReview, current.VerificationReason); Assert.Null(current.SettlementTransactionId);
+            await scenario.AssertNoPayment();
+            ReserveFields(current, scenario.Evidence());
+            var forged = FakeReceiptVerifier.Proof(current, scenario.Evidence());
+            Assert.False(await scenario.Repository.ReserveSettlementAsync(current, forged));
+            Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(current, scenario.Evidence() with { ReceivedAt = ReceiptFixture.Now }, forged));
         }
         else Assert.Equal(FlowAttemptState.Settled, current.State);
+    }
+
+    [Theory]
+    [InlineData(false, false)][InlineData(true, false)][InlineData(false, true)][InlineData(true, true)]
+    public async Task FeeInclusiveAndAdditionalFeeProofsSurviveReservationAndRecorderCrash(bool separateFee, bool afterInsertion)
+    {
+        await using var scenario = await ReceiptScenario.Create(database, amount: separateFee ? "25000000" : "25025000", merchantFee: true, inner: true, feeBps: 10);
+        if (separateFee) RoutedReceiptFixture.AddFee(scenario.Transaction, 25000);
+        await Assert.ThrowsAsync<IOException>(() => scenario.Service(scenario.Verifier(), new CrashRecorder(scenario.Recorder, afterInsertion))
+            .ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!));
+        var reserved = await scenario.Current(); var proof = JsonSerializer.Deserialize<SolanaReceiptProof>(reserved.ReceiptProof!)!;
+        Assert.Equal("25025000", proof.Gross); Assert.Equal(separateFee ? "25000" : "0", proof.AdditionalFee);
+        Assert.Equal("25025000", reserved.VerifiedAmountAtomic);
+        Assert.True(proof.Matches(reserved, scenario.Evidence()));
+        await scenario.Service(scenario.Verifier()).ReconcileOutstandingAsync();
+        Assert.Equal(FlowAttemptState.Settled, (await scenario.Current()).State);
+        await using var host = database.Stores.CreateContext();
+        var payment = Assert.Single(await host.Payments.Where(p => p.InvoiceDataId == scenario.Attempt.InvoiceId).ToArrayAsync());
+        Assert.Equal(separateFee ? 25m : 25.025m, payment.Amount);
+        Assert.False((proof with { GrossAmountAtomic = "25024999" }).Matches(reserved, scenario.Evidence()));
+        Assert.False((proof with { AdditionalFeeAmountAtomic = "1" }).Matches(reserved, scenario.Evidence()));
+    }
+
+    [Theory]
+    [InlineData(false, false)][InlineData(false, true)][InlineData(true, false)][InlineData(true, true)]
+    public async Task V1AndRoutedV0ReachRecorderOnlyForBoundRecipient(bool v1, bool wrongRecipient)
+    {
+        await using var scenario = await ReceiptScenario.Create(database);
+        var request = SolanaReceiptRequest.Create(scenario.Attempt, scenario.Evidence());
+        scenario.Transaction = v1 ? RoutedReceiptFixture.V1(request) : RoutedReceiptFixture.RoutedV0(request);
+        if (wrongRecipient)
+        {
+            var other = ReceiptFixture.Address(8);
+            if (v1) scenario.Transaction["transaction"]!["message"]!["accountKeys"]![2] = SolanaAddress.AssociatedTokenAccount(other);
+            else scenario.Transaction["meta"]!["loadedAddresses"]!["writable"]![0] = SolanaAddress.AssociatedTokenAccount(other);
+            foreach (var name in new[] { "preTokenBalances", "postTokenBalances" }) scenario.Transaction["meta"]![name]![1]!["owner"] = other;
+        }
+        await scenario.Notify(scenario.Service(scenario.Verifier()));
+        if (wrongRecipient) { await scenario.AssertNoPayment(); Assert.Null((await scenario.Current()).ReceiptProof); }
+        else Assert.Equal(FlowAttemptState.Settled, (await scenario.Current()).State);
+    }
+
+    [Fact]
+    public async Task UnpaidCheckoutPollsWithoutFailureBackoffThenLostWebhookSettlesAfterExpiry()
+    {
+        await using var scenario = await ReceiptScenario.Create(database);
+        scenario.SnapshotMutation = node =>
+        {
+            node["execution"]!["status"] = "initiated"; node["risk"]!["status"] = "unknown";
+            node["settlement"] = new JsonObject { ["status"] = "none" };
+        };
+        var rpc = new ReceiptFixture.Rpc(scenario.Transaction);
+        for (var i = 0; i < 4; i++)
+        {
+            await scenario.Service(ReceiptFixture.Verifier(rpc, clock: scenario.Clock)).ReconcileOutstandingAsync();
+            var waiting = await scenario.Current();
+            Assert.Equal(ReceiptVerificationState.Pending, waiting.VerificationState);
+            Assert.Equal(ReceiptReason.AwaitingProvider, waiting.VerificationReason); Assert.Equal(0, waiting.VerificationFailures);
+            Assert.Equal(scenario.Clock.GetUtcNow().AddMinutes(1), waiting.VerificationRetryAt); Assert.Null(waiting.Error);
+            scenario.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        Assert.Equal(0, rpc.Calls); await scenario.AssertNoPayment();
+        scenario.Clock.Advance(TimeSpan.FromMinutes(20));
+        scenario.SnapshotMutation = node => node["status"] = "expired"; // authoritative execution/settlement still successful
+        scenario.Transaction["blockTime"] = scenario.Clock.GetUtcNow().AddSeconds(-1).ToUnixTimeSeconds();
+        await scenario.Service(scenario.Verifier()).ReconcileOutstandingAsync(); // no webhook
+        Assert.Equal(FlowAttemptState.Settled, (await scenario.Current()).State);
+        await using var host = database.Stores.CreateContext();
+        var payment = Assert.Single(await host.Payments.Where(p => p.InvoiceDataId == scenario.Attempt.InvoiceId).ToArrayAsync());
+        Assert.True(payment.Created > scenario.Attempt.ExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("expired")][InlineData("cancelled")]
+    public async Task OrdinaryTerminalCheckoutDoesNotBecomeVerificationFailure(string status)
+    {
+        await using var scenario = await ReceiptScenario.Create(database);
+        scenario.SnapshotMutation = node =>
+        {
+            node["status"] = status; node["execution"]!["status"] = status;
+            node["settlement"] = new JsonObject { ["status"] = "none" };
+        };
+        await scenario.Service(scenario.Verifier()).ReconcileOutstandingAsync();
+        var current = await scenario.Current(); await scenario.AssertNoPayment();
+        Assert.Equal(FlowAttemptState.Cancelled, current.State); Assert.Equal(ReceiptVerificationState.Pending, current.VerificationState);
+        Assert.Equal(ReceiptReason.ProviderTerminal, current.VerificationReason); Assert.Equal(0, current.VerificationFailures); Assert.Null(current.VerificationRetryAt);
     }
 
     [Fact]
@@ -159,6 +261,41 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         Assert.Single(await host.Payments.Where(p => p.InvoiceDataId == scenario.Attempt.InvoiceId).ToArrayAsync());
         Assert.Single(events, e => e == InvoiceEvent.ReceivedPayment);
         Assert.Single(events, e => e == InvoiceEvent.PaymentSettled);
+    }
+
+    [Fact]
+    public async Task OlderFeeFreeProofEnvelopeRecoversWithoutChangingEconomicEvidence()
+    {
+        await using var scenario = await ReceiptScenario.Create(database);
+        await Assert.ThrowsAsync<IOException>(() => scenario.Service(scenario.Verifier(), new CrashRecorder(scenario.Recorder, false))
+            .ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!));
+        var reserved = await scenario.Current();
+        var old = JsonNode.Parse(reserved.ReceiptProof!)!.AsObject();
+        old.Remove("GrossAmountAtomic"); old.Remove("AdditionalFeeAmountAtomic");
+        old["Request"]!.AsObject().Remove("InvoiceAmountAtomic"); old["Request"]!.AsObject().Remove("MerchantFeeBasisPoints");
+        var serialized = old.ToJsonString();
+        await using (var flow = database.CreateDbContext())
+        {
+            await flow.PaymentAttempts.Where(a => a.Id == reserved.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.ReceiptProof, serialized));
+            await flow.ReceiptClaims.Where(c => c.AttemptId == reserved.Id).ExecuteUpdateAsync(u => u.SetProperty(c => c.Proof, serialized));
+        }
+        await scenario.Service(scenario.Verifier()).ReconcileOutstandingAsync();
+        Assert.Equal(FlowAttemptState.Settled, (await scenario.Current()).State);
+        await using var host = database.Stores.CreateContext();
+        Assert.Equal(25m, Assert.Single(await host.Payments.Where(p => p.InvoiceDataId == reserved.InvoiceId).ToArrayAsync()).Amount);
+    }
+
+    [Theory]
+    [InlineData("short")][InlineData("unknownExtra")]
+    public async Task FeeEnabledUnprovenReceiptsCannotReachReservationOrRecorder(string fault)
+    {
+        await using var scenario = await ReceiptScenario.Create(database, merchantFee: true, inner: true, feeBps: 10);
+        if (fault == "short") scenario.Transaction["meta"]!["postTokenBalances"]![1]!["uiTokenAmount"]!["amount"] = "24999999";
+        else RoutedReceiptFixture.AddFee(scenario.Transaction, 25001);
+        await scenario.Service(scenario.Verifier()).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        var current = await scenario.Current();
+        Assert.Equal(ReceiptVerificationState.Held, current.VerificationState);
+        Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof); await scenario.AssertNoPayment();
     }
 
     [Fact]
@@ -475,32 +612,33 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         public EventAggregator Events { get; } = new(new BTCPayServer.Logging.Logs());
         public InvoiceRepository Invoices { get; private set; } = null!;
         public BtcPayFlowPaymentRecorder Recorder { get; private set; } = null!;
-        public JsonObject Transaction { get; private set; } = null!;
+        public JsonObject Transaction { get; set; } = null!;
+        public Action<JsonObject>? SnapshotMutation { get; set; }
         public string TransactionId { get; set; } = "";
         public bool OmitAtomic { get; set; }
         private string amount = "";
-        public static async Task<ReceiptScenario> Create(ResetDatabase database, string amount = "25000000", byte owner = 3, bool inner = false, string? signature = null, bool merchantFee = false)
+        public static async Task<ReceiptScenario> Create(ResetDatabase database, string amount = "25000000", byte owner = 3, bool inner = false, string? signature = null, bool merchantFee = false, decimal invoiceUsd = 25m, int feeBps = 20)
         {
             var s = new ReceiptScenario(database) { amount = amount, TransactionId = signature ?? EncodedUniqueSignature() };
             s.Config.SolanaDestinationAddress = ReceiptFixture.Address(owner);
-            s.Config.MerchantFeeEnabled = merchantFee;
+            s.Config.MerchantFeeEnabled = merchantFee; s.Config.MerchantFeeBasisPoints = feeBps;
             var id = Guid.NewGuid().ToString("N");
             s.Attempt = new FlowPaymentAttempt { Id = "a-" + id, StoreId = "s-" + id, InvoiceId = "i-" + id, AttemptNumber = 1,
                 FlowId = "f-" + id, ApiEndpoint = s.Config.ApiEndpoint, EnvironmentId = s.Config.EnvironmentId,
-                RequestedUsd = 25m, CreatedAt = ReceiptFixture.Now.AddMinutes(-5), ExpiresAt = ReceiptFixture.Now.AddMinutes(10),
+                RequestedUsd = invoiceUsd, CreatedAt = ReceiptFixture.Now.AddMinutes(-5), ExpiresAt = ReceiptFixture.Now.AddMinutes(10),
                 State = FlowAttemptState.Created, CreationRequest = "" };
-            var request = FlowPaymentRequestFactory.Create(s.Config, s.Attempt.InvoiceId, s.Attempt.Id, 25m, 900);
+            var request = FlowPaymentRequestFactory.Create(s.Config, s.Attempt.InvoiceId, s.Attempt.Id, invoiceUsd, 900);
             s.Attempt.CreationRequest = JsonSerializer.Serialize(request);
             var store = new StoreData { Id = s.Attempt.StoreId, StoreName = "synthetic", StoreWebsite = "", StoreBlob = "{}", DerivationStrategies = "{}" };
             store.SetPaymentMethodConfig(s.Handler.PaymentMethodId, s.Config.ToStorageToken(s.Handler.Serializer));
             var invoice = new InvoiceEntity { Id = s.Attempt.InvoiceId, StoreId = s.Attempt.StoreId,
                 Version = InvoiceEntity.Lastest_Version, InvoiceTime = s.Attempt.CreatedAt, ExpirationTime = s.Attempt.ExpiresAt,
-                MonitoringExpiration = ReceiptFixture.Now.AddHours(1), Currency = "USD", Price = 25m };
+                MonitoringExpiration = ReceiptFixture.Now.AddHours(1), Currency = "USD", Price = invoiceUsd };
             invoice.AddRate(new CurrencyPair("USDC", "USD"), 1m);
             invoice.SetPaymentPrompt(s.Handler.PaymentMethodId, new PaymentPrompt { ParentEntity = invoice, PaymentMethodId = s.Handler.PaymentMethodId,
                 Currency = "USD", Divisibility = 2, Destination = "https://pay.dynamic.test/synthetic", Details = Newtonsoft.Json.Linq.JToken.FromObject(
                     new FireblocksPaymentPromptDetails { AttemptId = s.Attempt.Id, FlowId = s.Attempt.FlowId, PaymentUrl = "https://pay.dynamic.test/synthetic",
-                        RequestedUsd = 25m, ExpiresAt = s.Attempt.ExpiresAt.ToUnixTimeSeconds() }) });
+                        RequestedUsd = invoiceUsd, ExpiresAt = s.Attempt.ExpiresAt.ToUnixTimeSeconds() }) });
             var row = new InvoiceData { Id = invoice.Id, StoreDataId = store.Id, Status = "New" }; row.SetBlob(invoice);
             await using (var host = database.Stores.CreateContext()) { host.Stores.Add(store); host.Invoices.Add(row); await host.SaveChangesAsync(); }
             await s.Repository.AddAsync(s.Attempt);
@@ -518,16 +656,19 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         {
             var request = JsonSerializer.Deserialize<FlowPaymentLinkRequest>(Attempt.CreationRequest)!;
             var evidence = Evidence();
-            return new FlowSnapshot { Id = Attempt.FlowId, EnvironmentId = Attempt.EnvironmentId, Mode = "payment", Status = "pending",
+            var snapshot = new FlowSnapshot { Id = Attempt.FlowId, EnvironmentId = Attempt.EnvironmentId, Mode = "payment", Status = "pending",
                 Memo = request.Memo, SettlementConfig = request.SettlementConfig, DestinationConfig = request.DestinationConfig,
                 Execution = new() { Status = "source_confirmed" }, Risk = new() { Status = "cleared" },
                 Settlement = new() { Status = "completed", Amount = evidence.Amount, AmountAtomic = OmitAtomic ? null : amount, TransactionId = TransactionId,
                     Destination = Config.SolanaDestinationAddress, ChainName = "SOL", ChainId = "101", TokenAddress = FireblocksStoreConfig.UsdcMint,
                     Symbol = "USDC", TokenDecimals = 6, CompletedAt = evidence.CompletedAt } };
+            if (SnapshotMutation is null) return snapshot;
+            var node = JsonSerializer.SerializeToNode(snapshot)!.AsObject(); SnapshotMutation(node);
+            return node.Deserialize<FlowSnapshot>()!;
         }
         public BtcPayFlowPaymentRecorder CreateRecorder(IFlowPaymentAttemptRepository repository) => new(Invoices,
             new PaymentService(Events, database.Stores, new PaymentMethodHandlerDictionary([Handler]), Invoices), Handler, Events, repository);
-        public ISolanaReceiptVerifier Verifier() => ReceiptFixture.Verifier(new ReceiptFixture.Rpc(Transaction));
+        public ISolanaReceiptVerifier Verifier() => ReceiptFixture.Verifier(new ReceiptFixture.Rpc(Transaction), clock: Clock);
         public FlowReconciliationService Service(ISolanaReceiptVerifier verifier, IFlowPaymentRecorder? recorder = null) =>
             new(Repository, new Configurations(Config), new FakeFlowApiClient { FlowHandler = _ => Task.FromResult(Snapshot()) }, recorder ?? Recorder,
                 Clock, NullLogger<FlowReconciliationService>.Instance, new FireblocksStoreGuard(database.Stores, database, new HttpContextAccessor()), verifier);

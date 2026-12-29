@@ -81,9 +81,9 @@ internal static class ReceiptFixture
         }
     }
 
-    public static SolanaReceiptVerifier Verifier(HttpMessageHandler handler, string? url = "https://rpc.example.test/private-path?api-key=never-log-this") =>
+    public static SolanaReceiptVerifier Verifier(HttpMessageHandler handler, string? url = "https://rpc.example.test/private-path?api-key=never-log-this", TimeProvider? clock = null) =>
         new(new HttpClient(handler), new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        { ["FIREBLOCKS_SOLANA_RECEIPT_RPC_URL"] = url }).Build(), new FakeTimeProvider(Now));
+        { ["FIREBLOCKS_SOLANA_RECEIPT_RPC_URL"] = url }).Build(), clock ?? new FakeTimeProvider(Now));
 
     internal sealed class Rpc(JsonNode transaction, string? mutation = null) : HttpMessageHandler
     {
@@ -116,7 +116,7 @@ internal static class ReceiptFixture
             {
                 Assert.Equal("finalized", body["params"]![1]!["commitment"]!.GetValue<string>());
                 Assert.Equal("json", body["params"]![1]!["encoding"]!.GetValue<string>());
-                Assert.Equal(0, body["params"]![1]!["maxSupportedTransactionVersion"]!.GetValue<int>());
+                Assert.Equal(1, body["params"]![1]!["maxSupportedTransactionVersion"]!.GetValue<int>());
             }
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, result })) };
         }
@@ -180,7 +180,7 @@ public sealed class SolanaReceiptVerifierTests
     public static IEnumerable<object[]> InvalidReceipts() => new[] { "signature", "secondarySignature", "version", "failed", "timeMissing",
         "old", "sameSecond", "future", "owner", "mint", "program", "decimals", "destination", "accountIndex", "duplicateBalance", "missingPost",
         "ataCreation", "zero", "short", "extra", "fractional", "noInner", "split", "outbound", "missingInstruction", "badTransfer", "loadedMissing", "loadedCount",
-        "duplicateKeys", "missingVersion", "slot", "wrongTransferMint", "sourceDelta", "sourceOwner", "mixed", "token2022", "instructionAmount", "unrelatedDelta" }.Select(s => new object[] { s });
+        "duplicateKeys", "missingVersion", "slot", "wrongTransferMint", "mixed", "token2022", "instructionAmount" }.Select(s => new object[] { s });
 
     [Theory]
     [MemberData(nameof(InvalidReceipts))]
@@ -276,9 +276,9 @@ public sealed class SolanaReceiptVerifierTests
     }
 
     [Fact]
-    public async Task MerchantFeeAttributionCannotBeProvedByOneNetDelta()
+    public async Task MalformedImmutableFeeSnapshotRemainsHeldBeforeRpc()
     {
-        var request = ReceiptFixture.Request() with { MerchantFeeConfigured = true };
+        var request = ReceiptFixture.Request() with { MerchantFeeConfigured = true, MerchantFeeBasisPoints = -1 };
         var tx = ReceiptFixture.Transaction(request); var rpc = new ReceiptFixture.Rpc(tx);
         var result = await ReceiptFixture.Verifier(rpc).VerifyAsync(request);
         Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, result.Reason);

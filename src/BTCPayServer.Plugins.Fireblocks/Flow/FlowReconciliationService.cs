@@ -111,11 +111,13 @@ public sealed class FlowReconciliationService(
         }
         if (snapshot.Status is "cancelled" or "expired" or "failed" &&
             snapshot.Execution?.Status == snapshot.Status && snapshot.Settlement?.Status == "none" &&
-            !HasPaymentEvidence(snapshot) && OriginalConfigurationMatches(attempt, snapshot))
+            !HasPaymentEvidence(snapshot) && OriginalConfigurationMatches(attempt, snapshot) &&
+            attempt.SettlementTransactionId is null && attempt.SettlementAmountAtomic is null &&
+            attempt.SettlementAmount is null && attempt.SettlementCompletedAt is null)
         {
             attempt.State = snapshot.Status == "failed" ? FlowAttemptState.Failed : FlowAttemptState.Cancelled;
             attempt.Error = "Provider confirmed terminal execution without reported payment or settlement. Late deposits still require manual accounting.";
-            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.ProviderTerminal), Reported(snapshot), cancellationToken);
             await repository.UpdateReconciliationTerminalAsync(attempt, cancellationToken);
             // A prior reservation still prevents a terminal transition.
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
@@ -125,14 +127,16 @@ public sealed class FlowReconciliationService(
             snapshot.Status == "expired" && snapshot.Execution?.Status != "source_confirmed")
         {
             attempt.Error = PaymentDiagnostic(snapshot);
-            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.AwaitingProvider), Reported(snapshot), cancellationToken);
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held, ReceiptReason.ProviderEvidenceHeld), Reported(snapshot), cancellationToken);
             return;
         }
 
         var (evidence, error) = ValidateSettlement(attempt, snapshot, config);
         if (error is not null || evidence is null)
         {
-            attempt.Error = PaymentDiagnostic(snapshot) + " " + error;
+            attempt.Error = error is null
+                ? HasPaymentEvidence(snapshot) ? PaymentDiagnostic(snapshot, progress: true) : null
+                : PaymentDiagnostic(snapshot) + " " + error;
             await SaveUnverifiedAsync(attempt, error is null
                 ? new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider)
                 : new(ReceiptVerificationState.Held, ReceiptReason.ProviderEvidenceHeld), Reported(snapshot), cancellationToken);
@@ -144,15 +148,14 @@ public sealed class FlowReconciliationService(
         {
             if (!await repository.RegisterReceiptCandidateAsync(attempt, evidence, timeProvider.GetUtcNow(), cancellationToken)) return;
             var receiptRequest = SolanaReceiptRequest.Create(attempt, evidence);
-            // A single ATA delta cannot distinguish principal from an opted-in fee
-            // to the same address. Keep the immutable fee request; never subtract an
-            // assumed fee or accept an indistinguishable total as principal.
-            var observation = receiptRequest.MerchantFeeConfigured
-                ? new SolanaReceiptObservation(ReceiptVerificationState.Held, ReceiptReason.MerchantFeeAttributionUnsupported)
-                : receiptVerifier is null
-                    ? new SolanaReceiptObservation(ReceiptVerificationState.Pending, ReceiptReason.ConfigurationMissing)
-                    : await receiptVerifier.VerifyAsync(receiptRequest, cancellationToken);
+            var observation = receiptVerifier is null
+                ? new SolanaReceiptObservation(ReceiptVerificationState.Pending, ReceiptReason.ConfigurationMissing)
+                : await receiptVerifier.VerifyAsync(receiptRequest, cancellationToken);
             proof = observation.Proof;
+            if (proof is not null && proof.Request.Matches(attempt, evidence) &&
+                BigInteger.TryParse(proof.Gross, NumberStyles.None, CultureInfo.InvariantCulture, out var gross) &&
+                receiptRequest.RequiresOverpaymentReview(gross))
+                observation = new(ReceiptVerificationState.Held, ReceiptReason.OverpaymentReview, proof.Gross);
             if (observation.State != ReceiptVerificationState.Verified || proof is null || !proof.Matches(attempt, evidence))
             {
                 attempt.Error = "Settlement receipt is not verified; reconciliation or operator review is required.";
@@ -200,7 +203,7 @@ public sealed class FlowReconciliationService(
     {
         attempt.LastReconciledAt = timeProvider.GetUtcNow();
         attempt.Error = FlowApiClient.RedactSecrets(error, config?.ApiCredential, config?.WebhookSecret);
-        await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.AwaitingProvider), null, cancellationToken);
+        await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.ProviderUnavailable), null, cancellationToken);
     }
 
     private async Task SaveUnverifiedAsync(FlowPaymentAttempt attempt, SolanaReceiptObservation observation,
@@ -250,12 +253,21 @@ public sealed class FlowReconciliationService(
             !SettlementConfigEquals(request.SettlementConfig, snapshot.SettlementConfig) ||
             !DestinationConfigEquals(request.DestinationConfig, snapshot.DestinationConfig))
             return (null, "Flow settlement or destination configuration differs from the immutable creation request.");
+        if (snapshot.Risk?.Status is "blocked" or "review")
+            return (null, "Flow risk is blocked or under review; settlement remains unaccounted.");
+        // Documented progress is ordinary polling, not a proof failure. Completion
+        // with an earlier/unknown execution axis remains a contradiction below.
+        if (snapshot.Execution?.Status is "initiated" or "source_attached" or "quoted" or "signing" or "broadcasted" or "source_detected" or "source_confirmed" &&
+            snapshot.Settlement?.Status is "none" or "settling" or "routing" or "bridging" or "swapping" &&
+            snapshot.Risk?.Status is null or "unknown" or "pending" or "cleared")
+            return attempt.SettlementTransactionId is null ? (null, null) :
+                (null, "Previously reserved settlement is contradicted by provider progress state.");
         // Only the documented successful execution state can authorize credit.
         // Missing, contradictory, or newly introduced execution states fail closed.
         if (!string.Equals(snapshot.Execution?.Status, "source_confirmed", StringComparison.Ordinal))
             return (null, "Flow execution is not source_confirmed; settlement remains unaccounted.");
         if (!string.Equals(snapshot.Settlement?.Status, "completed", StringComparison.Ordinal))
-            return (null, null); // Execution progress alone is never merchant settlement.
+            return (null, "Flow settlement/risk state is unknown or contradictory; settlement remains unaccounted.");
         if (snapshot.Risk?.Status is not "cleared" || !config.GetAcceptedRiskStates().Contains("cleared"))
             return (null, "Flow risk is missing, held, under review, or not accepted by store policy.");
 
@@ -357,7 +369,7 @@ public sealed class FlowReconciliationService(
         snapshot.Settlement?.TransactionId is not null || snapshot.Settlement?.AmountAtomic is not null ||
         snapshot.Settlement?.Amount is not null || snapshot.Settlement?.CompletedAt is not null;
 
-    private static string PaymentDiagnostic(FlowSnapshot snapshot)
+    private static string PaymentDiagnostic(FlowSnapshot snapshot, bool progress = false)
     {
         // Only allow known vocabulary into UI diagnostics; never echo provider text.
         var execution = snapshot.Execution?.Status is "initiated" or "source_attached" or "quoted" or "signing" or
@@ -365,7 +377,8 @@ public sealed class FlowReconciliationService(
             ? snapshot.Execution.Status : "unknown";
         var settlement = snapshot.Settlement?.Status is "none" or "settling" or "routing" or "bridging" or "swapping" or "completed" or "failed"
             ? snapshot.Settlement.Status : "unknown";
-        return $"Provider evidence: execution {execution}; settlement {settlement}; payment evidence reported: {(HasPaymentEvidence(snapshot) ? "yes" : "not established")}. Still unresolved; reconcile or review the guarded reset override.";
+        return $"Provider evidence: execution {execution}; settlement {settlement}; payment evidence reported: {(HasPaymentEvidence(snapshot) ? "yes" : "not established")}. " +
+            (progress ? "Normal settlement progress; awaiting completion." : "Still unresolved; reconcile or review the guarded reset override.");
     }
 
     private static bool OriginalConfigurationMatches(FlowPaymentAttempt attempt, FlowSnapshot snapshot) =>

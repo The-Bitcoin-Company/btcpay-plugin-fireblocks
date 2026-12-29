@@ -314,7 +314,7 @@ public class FlowReconciliationServiceTests
     [Theory]
     [InlineData("4.999999", "4999999")]
     [InlineData("25.000000", "25000000")]
-    [InlineData("30.500000", "30500000")]
+    [InlineData("27.499999", "27499999")]
     public async Task ExactUnderFullAndOverpaymentAmountsArePreserved(string amount, string atomic)
     {
         var factory = TestDbContextFactory.Create();
@@ -334,7 +334,7 @@ public class FlowReconciliationServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LegacyPrincipalStaysExactButFeeBearingAttributionIsHeld(bool legacy)
+    public async Task LegacyAndFeeConfiguredReceiptsPreserveExactFlowReportedCredit(bool legacy)
     {
         var factory = TestDbContextFactory.Create();
         using var connection = factory.OwnedConnection;
@@ -347,20 +347,11 @@ public class FlowReconciliationServiceTests
         var repository = new FlowPaymentAttemptRepository(factory);
         await repository.AddAsync(attempt);
         var recorder = new FakePaymentRecorder();
-        // A separate fee must not fill this one-atomic-unit shortfall.
+        // The invoice due is not the Flow-reported settlement. Prove and record
+        // the full reported 24.999999 without subtracting an assumed fee.
         var service = Service(factory, Client(Snapshot(attempt, amount: "24.999999", atomic: "24999999")), recorder);
         await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
         await service.ReconcileOutstandingAsync();
-        if (!legacy)
-        {
-            Assert.Empty(recorder.Payments);
-            var held = (await repository.GetLatestAsync(attempt.StoreId, attempt.InvoiceId))!;
-            Assert.Equal(ReceiptReason.MerchantFeeAttributionUnsupported, held.VerificationReason);
-            Assert.Equal("24999999", held.ReportedAmountAtomic);
-            Assert.Null(held.VerifiedAmountAtomic);
-            Assert.Equal(original, held.CreationRequest);
-            return;
-        }
         var payment = Assert.Single(recorder.Payments);
         Assert.Equal(24.999999m, payment.Evidence.TokenAmount);
         Assert.Equal("24999999", payment.Evidence.AmountAtomic);

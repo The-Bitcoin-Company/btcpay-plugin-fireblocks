@@ -226,10 +226,11 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
                         Signature = attempt.SettlementTransactionId, AttemptId = attempt.Id, Proof = serialized };
                     context.ReceiptClaims.Add(claim);
                 }
-                else if (claim.AttemptId != attempt.Id || claim.Proof is { } oldProof && oldProof != serialized) return null;
+                else if (claim.AttemptId != attempt.Id || claim.Proof is { } oldProof && oldProof != serialized &&
+                    !EquivalentProof(oldProof, proof!, persisted, evidence)) return null;
                 claim.Proof = serialized;
                 persisted.ReceiptProof = serialized;
-                ApplyObservation(persisted, new(ReceiptVerificationState.Verified, ReceiptReason.FinalizedReceipt, proof!.AmountAtomic, proof),
+                ApplyObservation(persisted, new(ReceiptVerificationState.Verified, ReceiptReason.FinalizedReceipt, proof!.Gross, proof),
                     attempt.SettlementAmountAtomic, attempt.LastReconciledAt ?? DateTimeOffset.UtcNow);
             }
             persisted.SettlementTransactionId = attempt.SettlementTransactionId;
@@ -337,6 +338,12 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
                 c.AttemptId == attempt.Id && c.Proof == serialized, cancellationToken);
     }
 
+    private static bool EquivalentProof(string serialized, SolanaReceiptProof proof, FlowPaymentAttempt attempt, FlowSettlementEvidence evidence)
+    {
+        try { return JsonSerializer.Deserialize<SolanaReceiptProof>(serialized)?.EquivalentTo(proof, attempt, evidence) == true; }
+        catch (JsonException) { return false; }
+    }
+
     private static bool Current(FlowPaymentAttempt? current, FlowPaymentAttempt supplied) => current is not null &&
         current.State == FlowAttemptState.Created && current.VerificationRevision == supplied.VerificationRevision &&
         SolanaReceiptRequest.BindingFor(current) == SolanaReceiptRequest.BindingFor(supplied);
@@ -365,9 +372,10 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         attempt.VerificationObservedAt = now;
         attempt.ReportedAmountAtomic = reportedAmount;
         attempt.VerifiedAmountAtomic = observation.VerifiedAmountAtomic;
-        attempt.VerificationFailures = observation.State == ReceiptVerificationState.Verified ? 0 : Math.Min(10, attempt.VerificationFailures + 1);
-        attempt.VerificationRetryAt = observation.State == ReceiptVerificationState.Verified ? null :
-            now.AddMinutes(observation.State == ReceiptVerificationState.Held ? 15 : Math.Min(15, 1 << (attempt.VerificationFailures - 1)));
+        var normalProgress = observation.State == ReceiptVerificationState.Pending && observation.Reason is ReceiptReason.AwaitingProvider or ReceiptReason.ProviderTerminal;
+        attempt.VerificationFailures = observation.State == ReceiptVerificationState.Verified || normalProgress ? 0 : Math.Min(10, attempt.VerificationFailures + 1);
+        attempt.VerificationRetryAt = observation.State == ReceiptVerificationState.Verified || observation.Reason == ReceiptReason.ProviderTerminal ? null :
+            now.AddMinutes(normalProgress ? 1 : observation.State == ReceiptVerificationState.Held ? 15 : Math.Min(15, 1 << (attempt.VerificationFailures - 1)));
     }
 
     private static void CopyVerification(FlowPaymentAttempt current, FlowPaymentAttempt attempt)
