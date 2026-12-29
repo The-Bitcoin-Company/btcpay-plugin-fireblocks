@@ -160,7 +160,7 @@ public sealed class BaseSepoliaUsdSettlementTests(ResetDatabase database) : ICla
         await using var scenario = await Scenario.Create(database);
         var evidence = new FlowSettlementEvidence("tx", "2.004137", "2004137", 2.004137m, DateTimeOffset.UtcNow,
             scenario.Config.SolanaDestinationAddress, null, CreditedUsd: 99m);
-        Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(scenario.Payment, evidence));
+        Assert.Equal(FlowPaymentRecordResult.Conflict, await scenario.Recorder.RecordAsync(scenario.Payment, evidence, null));
         await using var host = database.Stores.CreateContext();
         Assert.False(await host.Payments.AnyAsync(p => p.InvoiceDataId == scenario.Payment.InvoiceId));
     }

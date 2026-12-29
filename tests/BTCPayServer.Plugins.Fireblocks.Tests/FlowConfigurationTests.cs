@@ -66,13 +66,13 @@ public class FlowConfigurationTests
         provider.Returns(new FlowPaymentLink("flow-a", "https://pay.dynamic.test/a", null));
         provider.Returns(new FlowPaymentLink("flow-b", "https://pay.dynamic.test/b", null));
         var now = new DateTimeOffset(2026, 10, 31, 12, 0, 0, TimeSpan.Zero);
-        var payments = new FlowPaymentService(attempts, provider, new FakeTimeProvider(now));
+        var payments = new FlowPaymentService(attempts, provider, new FakeTimeProvider(now), receiptVerifier: new FakeReceiptVerifier());
         var old = await payments.CreateOrGetPaymentLinkAsync("store", "invoice-a", 25m, now.AddMinutes(15), saved);
         old.SettlementTransactionId = "settlement-a";
         old.SettlementAmount = 25m;
         old.SettlementAmountAtomic = "25000000";
         old.SettlementCompletedAt = now;
-        Assert.True(await attempts.ReserveSettlementAsync(old));
+        Assert.True(await attempts.ReserveSettlementAsync(old, FakeReceiptVerifier.ReservationProof(old)));
         old.State = FlowAttemptState.Settled;
         await attempts.FinalizeSettlementAsync(old);
 

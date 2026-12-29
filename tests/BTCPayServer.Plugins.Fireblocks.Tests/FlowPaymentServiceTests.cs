@@ -42,7 +42,7 @@ public class FlowPaymentServiceTests
         Assert.Equal(Now.AddMinutes(14), persisted.ProviderExpiresAt);
         Assert.DoesNotContain(TestData.Credential, persisted.CreationRequest);
 
-        var restarted = new FlowPaymentService(restartedRepository, client, time);
+        var restarted = new FlowPaymentService(restartedRepository, client, time, receiptVerifier: new FakeReceiptVerifier());
         var reused = await restarted.CreateOrGetPaymentLinkAsync(
             "store", "invoice", 25m, Now.AddMinutes(20), TestData.Config());
         Assert.Equal(created.Id, reused.Id);
@@ -148,5 +148,5 @@ public class FlowPaymentServiceTests
         TestDbContextFactory factory,
         FakeFlowApiClient client,
         FakeTimeProvider time) =>
-        new(new FlowPaymentAttemptRepository(factory), client, time);
+        new(new FlowPaymentAttemptRepository(factory), client, time, receiptVerifier: new FakeReceiptVerifier());
 }

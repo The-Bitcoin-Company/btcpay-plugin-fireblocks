@@ -26,7 +26,8 @@ public sealed class FlowPaymentService(
     IFlowPaymentAttemptRepository repository,
     IFlowApiClient client,
     TimeProvider timeProvider,
-    IFireblocksStoreGuard? storeGuard = null) : IFlowPaymentService
+    IFireblocksStoreGuard? storeGuard = null,
+    ISolanaReceiptVerifier? receiptVerifier = null) : IFlowPaymentService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _invoiceLocks = new(StringComparer.Ordinal);
@@ -61,6 +62,9 @@ public sealed class FlowPaymentService(
                 throw new FlowPaymentCreationException(
                     "A previous Flow creation has an uncertain outcome. It remains recorded and will not be retried without explicit reconciliation.",
                     uncertain: true);
+
+            if (!config.UseBaseSepoliaTestnet && (receiptVerifier is null || receiptVerifier.ConfigurationError is not null))
+                throw new FlowPaymentCreationException("Fireblocks payment is currently unavailable. Contact the store operator.", false);
 
             var expiresAt = invoiceExpiresAt <= now.AddMinutes(config.PaymentExpiryMinutes)
                 ? invoiceExpiresAt

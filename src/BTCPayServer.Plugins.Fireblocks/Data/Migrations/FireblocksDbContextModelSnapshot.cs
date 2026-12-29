@@ -122,6 +122,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                         .HasColumnName("settlement_transaction_id");
 
                     b.Property<int>("State")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("state");
 
@@ -130,6 +131,17 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("store_id");
+
+                    b.Property<int>("VerificationState").HasColumnName("verification_state");
+                    b.Property<int>("VerificationReason").HasColumnName("verification_reason");
+                    b.Property<long>("VerificationRevision").IsConcurrencyToken().HasColumnName("verification_revision");
+                    b.Property<DateTimeOffset?>("VerificationObservedAt").HasColumnName("verification_observed_at");
+                    b.Property<string>("ReportedAmountAtomic").HasMaxLength(78).HasColumnName("reported_amount_atomic");
+                    b.Property<string>("ReportedSignature").HasMaxLength(128).HasColumnName("reported_signature");
+                    b.Property<string>("VerifiedAmountAtomic").HasMaxLength(78).HasColumnName("verified_amount_atomic");
+                    b.Property<string>("ReceiptProof").HasColumnName("receipt_proof");
+                    b.Property<DateTimeOffset?>("VerificationRetryAt").HasColumnName("verification_retry_at");
+                    b.Property<int>("VerificationFailures").HasColumnName("verification_failures");
 
                     b.HasKey("Id");
 
@@ -143,6 +155,16 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                         .HasDatabaseName("ux_fireblocks_attempts_invoice_number");
 
                     b.ToTable("fireblocks_payment_attempts", "Fireblocks");
+                });
+
+            modelBuilder.Entity("BTCPayServer.Plugins.Fireblocks.Data.FlowReceiptClaim", b =>
+                {
+                    b.Property<string>("Network").HasMaxLength(64).HasColumnName("network");
+                    b.Property<string>("Signature").HasMaxLength(128).HasColumnName("signature");
+                    b.Property<string>("AttemptId").HasMaxLength(64).HasColumnName("attempt_id");
+                    b.Property<string>("Proof").HasColumnName("proof");
+                    b.HasKey("Network", "Signature");
+                    b.ToTable("fireblocks_receipt_claims", "Fireblocks");
                 });
 
             modelBuilder.Entity("BTCPayServer.Plugins.Fireblocks.Data.FlowWebhookEvent", b =>

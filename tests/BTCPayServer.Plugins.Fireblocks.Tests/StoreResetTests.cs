@@ -219,7 +219,7 @@ public sealed class StoreResetTests(ResetDatabase database) : IClassFixture<Rese
         // Null downstream payment service deliberately proves the guard returns before any insertion call.
         var recorder = new BtcPayFlowPaymentRecorder(new BTCPayServer.Services.Invoices.InvoiceRepository(database.Stores, null!), null!, handler, null!);
         var evidence = new FlowSettlementEvidence("tx", "25", "25000000", 25m, DateTimeOffset.UtcNow, config.SolanaDestinationAddress, DateTimeOffset.UtcNow);
-        Assert.Equal(FlowPaymentRecordResult.Conflict, await recorder.RecordAsync(attempt, evidence));
+        Assert.Equal(FlowPaymentRecordResult.Conflict, await recorder.RecordAsync(attempt, evidence, null));
         Assert.False(await db.Payments.AnyAsync(p => p.InvoiceDataId == invoiceId));
     }
 

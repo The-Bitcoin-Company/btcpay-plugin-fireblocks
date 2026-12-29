@@ -53,6 +53,27 @@ public class FireblocksPaymentMethodHandlerTests
         Assert.Equal(invoice.ExpirationTime.ToUnixTimeSeconds(), details.ExpiresAt);
     }
 
+    [Fact]
+    public async Task MissingReceiptConfigurationDoesNotShortenOtherPaymentMethods()
+    {
+        var now = ReceiptFixture.Now;
+        var database = TestDbContextFactory.Create(); using var connection = database.OwnedConnection;
+        var api = new FakeFlowApiClient();
+        var service = new FlowPaymentService(new FlowPaymentAttemptRepository(database), api, new FakeTimeProvider(now));
+        var expiry = new FakeInvoiceExpiryService();
+        var handler = new FireblocksPaymentMethodHandler(service, timeProvider: new FakeTimeProvider(now), invoiceExpiryService: expiry);
+        var config = TestData.Config(); config.PaymentExpiryMinutes = 1;
+        var invoice = new InvoiceEntity { Id = "invoice", Currency = "USD", Price = 25m, ExpirationTime = now.AddMinutes(15) };
+        invoice.AddRate(new BTCPayServer.Rating.CurrencyPair("USD", "USD"), 1m); invoice.UpdateTotals();
+        var context = new PaymentMethodContext(new StoreData { Id = "store" }, new StoreBlob(), config.ToStorageToken(handler.Serializer),
+            handler, invoice, new InvoiceLogs(), null!);
+        await handler.BeforeFetchingRates(context);
+        await Assert.ThrowsAsync<PaymentMethodUnavailableException>(() => handler.ConfigurePrompt(context));
+        Assert.Equal(now.AddMinutes(15), invoice.ExpirationTime);
+        Assert.Null(expiry.Deadline); Assert.Null(expiry.InvoiceId); Assert.Empty(api.Requests);
+        Assert.Empty(await new FlowPaymentAttemptRepository(database).ListAsync("store", "invoice"));
+    }
+
     private sealed class FakeInvoiceExpiryService : IFlowInvoiceExpiryService
     {
         public string? InvoiceId { get; private set; }

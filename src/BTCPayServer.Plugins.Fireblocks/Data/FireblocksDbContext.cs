@@ -13,6 +13,7 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
 
     public DbSet<FlowPaymentAttempt> PaymentAttempts => Set<FlowPaymentAttempt>();
     public DbSet<FlowWebhookEvent> WebhookEvents => Set<FlowWebhookEvent>();
+    public DbSet<FlowReceiptClaim> ReceiptClaims => Set<FlowReceiptClaim>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -40,7 +41,8 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         attempt.Property(a => a.EnvironmentId).HasColumnName("environment_id").HasMaxLength(200).IsRequired();
         attempt.Property(a => a.RequestedUsd).HasColumnName("requested_usd").HasColumnType("numeric(38,18)");
         attempt.Property(a => a.CreationRequest).HasColumnName("creation_request").IsRequired();
-        attempt.Property(a => a.State).HasColumnName("state").HasConversion<int>();
+        // Preserve the terminal-state compare-and-set on tracked receipt writes.
+        attempt.Property(a => a.State).HasColumnName("state").HasConversion<int>().IsConcurrencyToken();
         attempt.Property(a => a.FlowId).HasColumnName("flow_id").HasMaxLength(128);
         attempt.Property(a => a.PaymentUrl).HasColumnName("payment_url").HasMaxLength(2048);
         attempt.Property(a => a.Error).HasColumnName("error").HasMaxLength(512);
@@ -51,6 +53,23 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         attempt.Property(a => a.SettlementAmountAtomic).HasColumnName("settlement_amount_atomic").HasMaxLength(78);
         attempt.Property(a => a.SettlementAmount).HasColumnName("settlement_amount").HasColumnType("numeric(38,18)");
         attempt.Property(a => a.SettlementCompletedAt).HasColumnName("settlement_completed_at");
+        attempt.Property(a => a.VerificationState).HasColumnName("verification_state").HasConversion<int>();
+        attempt.Property(a => a.VerificationReason).HasColumnName("verification_reason").HasConversion<int>();
+        attempt.Property(a => a.VerificationRevision).HasColumnName("verification_revision").IsConcurrencyToken();
+        attempt.Property(a => a.VerificationObservedAt).HasColumnName("verification_observed_at");
+        attempt.Property(a => a.ReportedAmountAtomic).HasColumnName("reported_amount_atomic").HasMaxLength(78);
+        attempt.Property(a => a.ReportedSignature).HasColumnName("reported_signature").HasMaxLength(128);
+        attempt.Property(a => a.VerifiedAmountAtomic).HasColumnName("verified_amount_atomic").HasMaxLength(78);
+        attempt.Property(a => a.ReceiptProof).HasColumnName("receipt_proof");
+        attempt.Property(a => a.VerificationRetryAt).HasColumnName("verification_retry_at");
+        attempt.Property(a => a.VerificationFailures).HasColumnName("verification_failures");
+        var claim = modelBuilder.Entity<FlowReceiptClaim>();
+        claim.ToTable("fireblocks_receipt_claims");
+        claim.HasKey(c => new { c.Network, c.Signature });
+        claim.Property(c => c.Network).HasColumnName("network").HasMaxLength(64);
+        claim.Property(c => c.Signature).HasColumnName("signature").HasMaxLength(128);
+        claim.Property(c => c.AttemptId).HasColumnName("attempt_id").HasMaxLength(64);
+        claim.Property(c => c.Proof).HasColumnName("proof");
         attempt.HasIndex(a => new { a.StoreId, a.InvoiceId, a.AttemptNumber })
             .HasDatabaseName("ux_fireblocks_attempts_invoice_number")
             .IsUnique();

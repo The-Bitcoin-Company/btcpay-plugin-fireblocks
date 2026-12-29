@@ -190,7 +190,7 @@ public sealed class FlowMerchantFeeTests
         var client = new FakeFlowApiClient();
         client.Returns(new FlowPaymentLink("flow-owner", "https://pay.dynamic.test/owner", null));
         client.Returns(new FlowPaymentLink("flow-other", "https://pay.dynamic.test/other", null));
-        var service = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(Now));
+        var service = new FlowPaymentService(new FlowPaymentAttemptRepository(factory), client, new FakeTimeProvider(Now), receiptVerifier: new FakeReceiptVerifier());
         var ownLink = await service.CreateOrGetPaymentLinkAsync(owner.Id, "same-invoice", 25m, Now.AddMinutes(15), Saved(owner));
         var otherLink = await service.CreateOrGetPaymentLinkAsync(other.Id, "same-invoice", 25m, Now.AddMinutes(15), Saved(other));
         var ownBody = JObject.Parse(ownLink.CreationRequest);
@@ -225,7 +225,7 @@ public sealed class FlowMerchantFeeTests
         var client = new FakeFlowApiClient();
         client.Returns(new FlowPaymentLink("flow-1", "https://pay.dynamic.test/1", null));
         client.Returns(new FlowPaymentLink("flow-2", "https://pay.dynamic.test/2", null));
-        var service = new FlowPaymentService(repository, client, new FakeTimeProvider(Now));
+        var service = new FlowPaymentService(repository, client, new FakeTimeProvider(Now), receiptVerifier: new FakeReceiptVerifier());
         var config = TestData.Config();
         config.MerchantFeeEnabled = !legacy;
         var first = await service.CreateOrGetPaymentLinkAsync("owner", "invoice", 25m, Now.AddMinutes(15), config);
@@ -244,7 +244,7 @@ public sealed class FlowMerchantFeeTests
         config.MerchantFeeEnabled = legacy;
         config.MerchantFeeBasisPoints = 1;
         config.SolanaDestinationAddress = "So11111111111111111111111111111111111111112";
-        var restarted = new FlowPaymentService(repository, client, new FakeTimeProvider(Now));
+        var restarted = new FlowPaymentService(repository, client, new FakeTimeProvider(Now), receiptVerifier: new FakeReceiptVerifier());
         var reused = await restarted.CreateOrGetPaymentLinkAsync("owner", "invoice", 25m, Now.AddMinutes(15), config);
         Assert.Equal(first.Id, reused.Id);
         Assert.Equal(original, reused.CreationRequest);
@@ -270,7 +270,7 @@ public sealed class FlowMerchantFeeTests
         var config = TestData.Config();
         config.MerchantFeeEnabled = true;
         var repository = new FlowPaymentAttemptRepository(factory);
-        var service = new FlowPaymentService(repository, client, new FakeTimeProvider(Now));
+        var service = new FlowPaymentService(repository, client, new FakeTimeProvider(Now), receiptVerifier: new FakeReceiptVerifier());
         await Assert.ThrowsAsync<FlowPaymentCreationException>(() => service.CreateOrGetPaymentLinkAsync(
             "owner", "invoice", 25m, Now.AddMinutes(15), config));
         var request = Assert.Single(client.Requests);

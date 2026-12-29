@@ -36,6 +36,7 @@ public sealed class FireblocksPaymentDetails
     public decimal RequestedUsd { get; init; }
     public decimal? CreditedUsd { get; init; }
     public long? SettlementCompletedAt { get; init; }
+    public string? ReceiptProof { get; init; }
 }
 
 public sealed class FireblocksPaymentMethodHandler(
@@ -91,21 +92,24 @@ public sealed class FireblocksPaymentMethodHandler(
         try
         {
             var policyExpiresAt = _timeProvider.GetUtcNow().AddMinutes(config.PaymentExpiryMinutes);
-            if (context.InvoiceEntity.ExpirationTime > policyExpiresAt)
-            {
-                context.InvoiceEntity.ExpirationTime = policyExpiresAt;
-                if (invoiceExpiryService is not null)
-                    await invoiceExpiryService.ShortenAsync(context.InvoiceEntity.Id, policyExpiresAt);
-            }
+            var effectiveExpiresAt = context.InvoiceEntity.ExpirationTime > policyExpiresAt
+                ? policyExpiresAt : context.InvoiceEntity.ExpirationTime;
 
             var attempt = await paymentService.CreateOrGetPaymentLinkAsync(
                 context.Store.Id,
                 context.InvoiceEntity.Id,
                 context.Prompt.Calculate().Due,
-                context.InvoiceEntity.ExpirationTime,
+                effectiveExpiresAt,
                 config);
             if (attempt.FlowId is null || attempt.PaymentUrl is null)
                 throw new PaymentMethodUnavailableException("The persisted Flow attempt has no hosted payment link.");
+            // Rejected admission must not shorten BTC/other payment methods.
+            if (context.InvoiceEntity.ExpirationTime > effectiveExpiresAt)
+            {
+                context.InvoiceEntity.ExpirationTime = effectiveExpiresAt;
+                if (invoiceExpiryService is not null)
+                    await invoiceExpiryService.ShortenAsync(context.InvoiceEntity.Id, effectiveExpiresAt);
+            }
 
             context.Prompt.Destination = attempt.PaymentUrl;
             context.Prompt.Details = JObject.FromObject(new FireblocksPaymentPromptDetails

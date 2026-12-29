@@ -1,3 +1,5 @@
+using BTCPayServer.Plugins.Fireblocks.Flow;
+
 namespace BTCPayServer.Plugins.Fireblocks.Data;
 
 public enum FlowAttemptState
@@ -37,4 +39,14 @@ public sealed class FlowPaymentAttempt
     public string? SettlementAmountAtomic { get; set; }
     public decimal? SettlementAmount { get; set; }
     public DateTimeOffset? SettlementCompletedAt { get; set; }
+    public ReceiptVerificationState VerificationState { get; set; }
+    public ReceiptReason VerificationReason { get; set; }
+    public long VerificationRevision { get; set; }
+    public DateTimeOffset? VerificationObservedAt { get; set; }
+    public string? ReportedAmountAtomic { get; set; }
+    public string? ReportedSignature { get; set; }
+    public string? VerifiedAmountAtomic { get; set; }
+    public string? ReceiptProof { get; set; }
+    public DateTimeOffset? VerificationRetryAt { get; set; }
+    public int VerificationFailures { get; set; }
 }

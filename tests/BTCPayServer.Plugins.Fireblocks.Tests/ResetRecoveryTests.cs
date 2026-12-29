@@ -175,7 +175,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
         var recorder = new FakePaymentRecorder();
         var guard = Guard();
         var service = new FlowReconciliationService(new FlowPaymentAttemptRepository(database), new FakeConfigurations(TestData.Config()),
-            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, guard);
+            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, guard, new FakeReceiptVerifier());
         await service.ReconcileAsync(store, attempt.FlowId!);
         var status = await guard.GetResetStatusAsync(store);
         Assert.Empty(recorder.Payments);
@@ -203,7 +203,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
         attempt.SettlementTransactionId = "settlement-reserved";
         attempt.SettlementAmountAtomic = "25000000";
         attempt.SettlementAmount = 25m;
-        Assert.True(await repo.ReserveSettlementAsync(attempt));
+        Assert.True(await repo.ReserveSettlementAsync(attempt, FakeReceiptVerifier.ReservationProof(attempt)));
         var status = await Guard().GetResetStatusAsync(store);
         Assert.Contains("reserved", status.Attempts[0].Evidence);
         await Guard().ResetAsync(store, true, true, resetAnyway: true, acceptManualAccounting: true, expectedAttempts: status.Confirmation);
@@ -211,7 +211,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
         Assert.Equal(FlowAttemptState.ManualReconciliationRequired, saved.State);
         Assert.Equal(attempt.SettlementTransactionId, saved.SettlementTransactionId);
         Assert.Equal(attempt.SettlementAmountAtomic, saved.SettlementAmountAtomic);
-        Assert.False(await repo.ReserveSettlementAsync(attempt));
+        Assert.False(await repo.ReserveSettlementAsync(attempt, FakeReceiptVerifier.ReservationProof(attempt)));
     }
 
     [Fact]
@@ -239,7 +239,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
         var recorder = new FakePaymentRecorder();
         var client = new FakeFlowApiClient { FlowHandler = _ => throw new FlowApiException("Credential rejected", true, HttpStatusCode.Unauthorized) };
         var service = new FlowReconciliationService(new FlowPaymentAttemptRepository(database), new FakeConfigurations(TestData.Config()),
-            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, Guard());
+            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, Guard(), new FakeReceiptVerifier());
         await service.ReconcileAsync(store, attempt.FlowId!);
         var status = await Guard().GetResetStatusAsync(store);
         Assert.Single(status.Attempts);
@@ -256,7 +256,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
         var client = new FakeFlowApiClient { FlowHandler = _ => { entered.SetResult(); return release.Task; } };
         var recorder = new FakePaymentRecorder();
         var service = new FlowReconciliationService(new FlowPaymentAttemptRepository(database), new FakeConfigurations(TestData.Config()),
-            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, Guard());
+            client, recorder, new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, Guard(), new FakeReceiptVerifier());
         var poll = service.ReconcileAsync(store, attempt.FlowId!);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var status = await Guard().GetResetStatusAsync(store);
@@ -302,7 +302,7 @@ public sealed class ResetRecoveryTests(ResetDatabase database) : IClassFixture<R
     private sealed class FakePaymentRecorder : IFlowPaymentRecorder
     {
         public List<FlowSettlementEvidence> Payments { get; } = [];
-        public Task<FlowPaymentRecordResult> RecordAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, CancellationToken cancellationToken = default)
+        public Task<FlowPaymentRecordResult> RecordAsync(FlowPaymentAttempt attempt, FlowSettlementEvidence evidence, SolanaReceiptProof? proof, CancellationToken cancellationToken = default)
         {
             Payments.Add(evidence);
             return Task.FromResult(FlowPaymentRecordResult.Recorded);

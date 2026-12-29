@@ -274,7 +274,7 @@ public class FlowReconciliationServiceTests
     private static FlowReconciliationService WireService(TestDbContextFactory factory, Func<JsonNode> wire, FakePaymentRecorder recorder) =>
         new(new FlowPaymentAttemptRepository(factory), new FakeConfigurations(TestData.Config()),
             new FlowApiClient(new HttpClient(new WireReadHandler(wire))), recorder,
-            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance);
+            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, receiptVerifier: new FakeReceiptVerifier());
 
     private sealed class WireReadHandler(Func<JsonNode> wire) : HttpMessageHandler
     {
@@ -314,7 +314,7 @@ public class FlowReconciliationServiceTests
     [Theory]
     [InlineData("4.999999", "4999999")]
     [InlineData("25.000000", "25000000")]
-    [InlineData("30.500000", "30500000")]
+    [InlineData("27.499999", "27499999")]
     public async Task ExactUnderFullAndOverpaymentAmountsArePreserved(string amount, string atomic)
     {
         var factory = TestDbContextFactory.Create();
@@ -334,7 +334,7 @@ public class FlowReconciliationServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LegacyAndFeeBearingAttemptsKeepShortPrincipalExactAndIdempotent(bool legacy)
+    public async Task LegacyAndFeeConfiguredReceiptsPreserveExactFlowReportedCredit(bool legacy)
     {
         var factory = TestDbContextFactory.Create();
         using var connection = factory.OwnedConnection;
@@ -347,7 +347,8 @@ public class FlowReconciliationServiceTests
         var repository = new FlowPaymentAttemptRepository(factory);
         await repository.AddAsync(attempt);
         var recorder = new FakePaymentRecorder();
-        // A separate fee must not fill this one-atomic-unit shortfall.
+        // The invoice due is not the Flow-reported settlement. Prove and record
+        // the full reported 24.999999 without subtracting an assumed fee.
         var service = Service(factory, Client(Snapshot(attempt, amount: "24.999999", atomic: "24999999")), recorder);
         await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
         await service.ReconcileOutstandingAsync();
@@ -398,7 +399,7 @@ public class FlowReconciliationServiceTests
         var recorder = new FakePaymentRecorder();
         var service = new FlowReconciliationService(new FlowPaymentAttemptRepository(factory),
             new FakeConfigurations(config), Client(Snapshot(attempt, risk: risk)), recorder,
-            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance);
+            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, receiptVerifier: new FakeReceiptVerifier());
 
         await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
 
@@ -433,7 +434,7 @@ public class FlowReconciliationServiceTests
         var recorder = new FakePaymentRecorder();
         var service = new FlowReconciliationService(new FlowPaymentAttemptRepository(factory),
             new FakeConfigurations(config), Client(Snapshot(attempt, risk: "cleared")), recorder,
-            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance);
+            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, receiptVerifier: new FakeReceiptVerifier());
 
         await service.ReconcileAsync(attempt.StoreId, attempt.FlowId!);
         Assert.Empty(recorder.Payments);
@@ -481,7 +482,7 @@ public class FlowReconciliationServiceTests
         var factory = TestDbContextFactory.Create();
         var first = await SeedAttempt(factory, "attempt-1", "flow-1");
         var second = await SeedAttempt(factory, "attempt-2", "flow-2");
-        var snapshots = new[] { first, second }.ToDictionary(a => a.FlowId!, a => Snapshot(a));
+        var snapshots = new[] { first, second }.ToDictionary(a => a.FlowId!, a => Snapshot(a, transactionId: "tx-" + a.Id));
         var client = new FakeFlowApiClient { FlowHandler = id => Task.FromResult(snapshots[id]) };
         var recorder = new FakePaymentRecorder();
         var restarted = Service(factory, client, recorder);
@@ -537,7 +538,7 @@ public class FlowReconciliationServiceTests
         attempt.SettlementTransactionId = "tx-1";
         attempt.SettlementAmountAtomic = "25000000";
         attempt.SettlementAmount = 25m;
-        Assert.True(await repository.ReserveSettlementAsync(attempt));
+        Assert.True(await repository.ReserveSettlementAsync(attempt, FakeReceiptVerifier.ReservationProof(attempt)));
         var snapshot = Snapshot(attempt, flowStatus: "cancelled");
         var client = new FakeFlowApiClient { FlowHandler = _ => Task.FromResult(snapshot) };
         var recorder = new FakePaymentRecorder();
@@ -566,7 +567,7 @@ public class FlowReconciliationServiceTests
         attempt.SettlementTransactionId = "tx-original";
         attempt.SettlementAmountAtomic = "25000000";
         attempt.SettlementAmount = 25m;
-        Assert.True(await repository.ReserveSettlementAsync(attempt));
+        Assert.True(await repository.ReserveSettlementAsync(attempt, FakeReceiptVerifier.ReservationProof(attempt)));
         var recorder = new FakePaymentRecorder();
         var service = Service(factory, Client(Snapshot(attempt, transactionId: "tx-other")), recorder);
 
@@ -597,7 +598,8 @@ public class FlowReconciliationServiceTests
             "solana-transaction", "25.000001", "25000001", 25.000001m, Now,
             FireblocksStoreConfig.UsdcMint, Now.AddMinutes(-1));
 
-        var data = BtcPayFlowPaymentRecorder.CreatePaymentData(invoice, attempt, evidence, handler);
+        var proof = FakeReceiptVerifier.Proof(attempt, evidence);
+        var data = BtcPayFlowPaymentRecorder.CreatePaymentData(invoice, attempt, evidence, handler, proof);
 
         Assert.Equal("solana-transaction", data.Id);
         Assert.Equal("invoice", data.InvoiceDataId);
@@ -616,11 +618,11 @@ public class FlowReconciliationServiceTests
         Assert.Equal(FireblocksStoreConfig.UsdcMint, details.TokenAddress);
         Assert.Equal(attempt.Id, details.AttemptId);
         Assert.Equal(attempt.FlowId, details.FlowId);
-        Assert.True(BtcPayFlowPaymentRecorder.IsMatchingPayment(payment, attempt, evidence, handler));
+        Assert.True(BtcPayFlowPaymentRecorder.IsMatchingPayment(payment, attempt, evidence, handler, proof));
         Assert.False(BtcPayFlowPaymentRecorder.IsMatchingPayment(
-            payment, Attempt("attempt-2", "flow-2"), evidence, handler));
+            payment, Attempt("attempt-2", "flow-2"), evidence, handler, proof));
         Assert.False(BtcPayFlowPaymentRecorder.IsMatchingPayment(
-            payment, attempt, evidence with { AmountAtomic = "1", TokenAmount = 0.000001m }, handler));
+            payment, attempt, evidence with { AmountAtomic = "1", TokenAmount = 0.000001m }, handler, proof));
     }
 
     private static FlowReconciliationService Service(
@@ -628,7 +630,7 @@ public class FlowReconciliationServiceTests
         FakeFlowApiClient client,
         FakePaymentRecorder recorder) =>
         new(new FlowPaymentAttemptRepository(factory), new FakeConfigurations(TestData.Config()), client, recorder,
-            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance);
+            new FakeTimeProvider(Now), NullLogger<FlowReconciliationService>.Instance, receiptVerifier: new FakeReceiptVerifier());
 
     private static FakeFlowApiClient Client(FlowSnapshot snapshot) =>
         new() { FlowHandler = _ => Task.FromResult(snapshot) };
@@ -749,6 +751,7 @@ public class FlowReconciliationServiceTests
         public Task<FlowPaymentRecordResult> RecordAsync(
             FlowPaymentAttempt attempt,
             FlowSettlementEvidence evidence,
+            SolanaReceiptProof? proof,
             CancellationToken cancellationToken = default)
         {
             Payments.Add((attempt, evidence));

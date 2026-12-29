@@ -10,8 +10,13 @@
 <p class="text-muted mb-4">
     Create hosted Dynamic Flow payment links for USD invoices. Select one fixed network per store; use a separate staging store or instance for test funds.
     Supply an ordinary receiving address; no server wallet, Core API credentials or collection vault are required.
-    Invoices are credited only after authenticated notification or periodic reconciliation confirms completed settlement and acceptable risk.
+    Notifications and polling trigger reconciliation, not proof of funds. Live Solana credit also requires independent finalized receipt verification.
 </p>
+@if (ViewData["ReceiptConfigurationError"] is true)
+{
+    <div class="alert alert-warning" role="alert">New live Flow checkout is unavailable: ask the host administrator to configure the trusted Solana receipt RPC. Existing attempts are retained for reconciliation. No wallet activation or signing key is needed.</div>
+}
+<p class="form-text">Store operators can inspect safe verification status at <code>stores/&lt;storeId&gt;/fireblocks/receipts/&lt;invoiceId&gt;</code> (sign-in required). Pending or held receipts never authorize payment credit.</p>
 
 <form method="post" asp-action="Configure" asp-route-storeId="@Context.Request.RouteValues["storeId"]">
     <div class="form-check form-switch mb-3">
