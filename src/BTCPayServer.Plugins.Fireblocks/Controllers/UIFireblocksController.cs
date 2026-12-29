@@ -45,10 +45,7 @@ public sealed class UIFireblocksController(
     {
         if (attempts is null) return NotFound();
         var history = await attempts.ListAsync(CurrentStore.Id, invoiceId, HttpContext.RequestAborted);
-        return Json(history.Select(a => new FlowReceiptVerificationResult(a.Id,
-            a.VerificationObservedAt is null ? "not_observed" : a.VerificationState.ToString().ToLowerInvariant(),
-            a.VerificationReason.ToString(), a.VerificationObservedAt, a.VerificationRevision,
-            a.ReportedAmountAtomic, a.VerifiedAmountAtomic, a.VerificationRetryAt)));
+        return Json(history.Select(FlowReceiptVerificationResult.FromAttempt));
     }
 
     [HttpPost]

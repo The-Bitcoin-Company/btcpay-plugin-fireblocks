@@ -125,11 +125,23 @@ public sealed record SolanaReceiptProof(SolanaReceiptRequest Request, string Net
 public sealed record SolanaReceiptObservation(ReceiptVerificationState State, ReceiptReason Reason,
     string? VerifiedAmountAtomic = null, SolanaReceiptProof? Proof = null);
 
-// Stable safe projection, available even when no BTCPay payment exists. Future
-// native webhook triggers can consume revisions without interpreting raw payloads.
+// Shared v1 safe projection for the store UI and native webhook. Never serialize
+// an attempt, proof or provider object at either boundary.
 public sealed record FlowReceiptVerificationResult(string AttemptId, string State, string Reason,
     DateTimeOffset? ObservedAt, long Revision, string? ReportedAmountAtomic, string? VerifiedAmountAtomic,
-    DateTimeOffset? RetryAt);
+    DateTimeOffset? RetryAt)
+{
+    public static FlowReceiptVerificationResult FromAttempt(FlowPaymentAttempt attempt) => new(attempt.Id,
+        attempt.VerificationObservedAt is null ? "not_observed" :
+            Enum.IsDefined(attempt.VerificationState) ? attempt.VerificationState.ToString().ToLowerInvariant() : "held",
+        Enum.IsDefined(attempt.VerificationReason) ? attempt.VerificationReason.ToString() : nameof(ReceiptReason.ProviderEvidenceHeld),
+        attempt.VerificationObservedAt?.ToUniversalTime(), attempt.VerificationRevision,
+        Atomic(attempt.ReportedAmountAtomic), Atomic(attempt.VerifiedAmountAtomic), attempt.VerificationRetryAt?.ToUniversalTime());
+
+    private static string? Atomic(string? value) => value is { Length: > 0 and <= 78 } &&
+        BigInteger.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var units)
+            ? units.ToString(CultureInfo.InvariantCulture) : null;
+}
 
 public interface ISolanaReceiptVerifier
 {

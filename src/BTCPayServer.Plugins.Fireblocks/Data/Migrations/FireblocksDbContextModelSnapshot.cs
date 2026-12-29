@@ -167,6 +167,21 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                     b.ToTable("fireblocks_receipt_claims", "Fireblocks");
                 });
 
+            modelBuilder.Entity("BTCPayServer.Plugins.Fireblocks.Data.FlowReceiptNotification", b =>
+                {
+                    b.Property<string>("StoreId").HasMaxLength(100).HasColumnName("store_id");
+                    b.Property<string>("InvoiceId").HasMaxLength(100).HasColumnName("invoice_id");
+                    b.Property<string>("AttemptId").HasMaxLength(64).HasColumnName("attempt_id");
+                    b.Property<long>("Revision").HasColumnName("revision");
+                    b.Property<string>("Receipt").IsRequired().HasColumnName("receipt");
+                    b.Property<DateTimeOffset>("CreatedAt").HasColumnName("created_at");
+                    b.Property<DateTimeOffset?>("NextDispatchAt").HasColumnName("next_dispatch_at");
+                    b.Property<string>("WebhookIds").HasColumnName("webhook_ids");
+                    b.HasKey("StoreId", "InvoiceId", "AttemptId", "Revision");
+                    b.HasIndex("NextDispatchAt").HasDatabaseName("ix_fireblocks_receipt_notifications_dispatch");
+                    b.ToTable("fireblocks_receipt_notifications", "Fireblocks");
+                });
+
             modelBuilder.Entity("BTCPayServer.Plugins.Fireblocks.Data.FlowWebhookEvent", b =>
                 {
                     b.Property<string>("Id")

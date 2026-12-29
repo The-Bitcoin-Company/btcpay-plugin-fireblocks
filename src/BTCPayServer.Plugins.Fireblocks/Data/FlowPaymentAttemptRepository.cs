@@ -295,6 +295,19 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
             if (current is null) return null;
             try
             {
+                // Compare with the database snapshot loaded by this transaction,
+                // not the caller's candidate. Rollback/CAS failure also rolls back
+                // this handoff. No scan/backfill of historical results on upgrade.
+                var original = context.Entry(current).OriginalValues;
+                if (current.VerificationObservedAt is not null &&
+                    (original.GetValue<DateTimeOffset?>(nameof(FlowPaymentAttempt.VerificationObservedAt)) is null ||
+                     original.GetValue<long>(nameof(FlowPaymentAttempt.VerificationRevision)) != current.VerificationRevision))
+                    context.ReceiptNotifications.Add(new FlowReceiptNotification
+                    {
+                        StoreId = current.StoreId, InvoiceId = current.InvoiceId, AttemptId = current.Id,
+                        Revision = current.VerificationRevision, CreatedAt = DateTimeOffset.UtcNow,
+                        Receipt = JsonSerializer.Serialize(FlowReceiptVerificationResult.FromAttempt(current))
+                    });
                 await context.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
             }
