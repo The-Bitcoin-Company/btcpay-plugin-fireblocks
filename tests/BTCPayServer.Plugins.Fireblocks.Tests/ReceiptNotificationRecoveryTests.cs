@@ -159,6 +159,23 @@ public sealed class ReceiptNotificationRecoveryTests(ReceiptWebhookDatabase fixt
     }
 
     [Fact]
+    public async Task ExistingWorkerDrainsNotificationsEvenWhenReconciliationPassFails()
+    {
+        await using var h = await ReceiptWebhookHarness.Create(Database);
+        var webhook = await h.Subscribe(h.StoreId); await Seed(h);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddSeconds(1));
+        using var worker = new FlowReconciliationHostedService(new UnavailableReconciliation(), new NoRepair(),
+            NullLogger<FlowReconciliationHostedService>.Instance, TimeSpan.FromMilliseconds(50), Dispatcher(h, clock));
+        await worker.StartAsync(default);
+        try
+        {
+            var json = JObject.Parse((await h.Read()).Body);
+            await h.WaitForHistory(webhook, json.Value<string>("deliveryId")!);
+        }
+        finally { await worker.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task RecoveryWindowIsBoundedAndExpiredSafeSnapshotIsRetainedWithoutSending()
     {
         await using var h = await ReceiptWebhookHarness.Create(Database);
@@ -219,6 +236,53 @@ public sealed class ReceiptNotificationRecoveryTests(ReceiptWebhookDatabase fixt
         await using var host = Database.Stores.CreateContext();
         Assert.Single(await host.Payments.Where(p => p.InvoiceDataId == s.Attempt.InvoiceId).ToArrayAsync());
     }
+
+    [Theory]
+    [InlineData("expired")] [InlineData("cancelled")] [InlineData("routing")]
+    public async Task OverpaymentHoldWithoutPaymentNotifiesAndContradictoryReadsPreserveEvidenceWithoutSpam(string lifecycle)
+    {
+        await using var s = await FlowReceiptIntegrationTests.ReceiptScenario.Create(Database, amount: "110100000",
+            invoiceUsd: 100m, merchantFee: true, feeBps: 10);
+        await using var h = await ReceiptWebhookHarness.ForInvoice(Database, s.Attempt.StoreId, s.Attempt.InvoiceId);
+        var webhook = await h.Subscribe(h.StoreId);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddSeconds(1));
+        var invoiceEvents = 0; using var sub = s.Events.Subscribe<InvoiceEvent>(_ => invoiceEvents++);
+        await s.Notify(s.Service(s.Verifier()));
+        var held = await s.Current(); Assert.Equal(ReceiptReason.OverpaymentReview, held.VerificationReason);
+        Assert.Null(held.SettlementTransactionId); await s.AssertNoPayment();
+        await Dispatcher(h, clock).DispatchAsync();
+        for (var i = 0; i < 2; i++)
+        {
+            var json = JObject.Parse((await h.Read()).Body);
+            if (json["receipt"]!["state"]!.Value<string>() == "held")
+            {
+                Assert.Equal("OverpaymentReview", json["receipt"]!["reason"]!.Value<string>());
+                Assert.Equal("110100000", json["receipt"]!["verifiedAmountAtomic"]!.Value<string>());
+            }
+            await h.WaitForHistory(webhook, json.Value<string>("deliveryId")!);
+        }
+        s.SnapshotMutation = node =>
+        {
+            node["status"] = lifecycle == "routing" ? "pending" : lifecycle;
+            node["execution"]!["status"] = lifecycle == "routing" ? "source_confirmed" : lifecycle;
+            node["settlement"] = new System.Text.Json.Nodes.JsonObject { ["status"] = lifecycle == "routing" ? "routing" : "none" };
+        };
+        await s.Notify(s.Service(s.Verifier())); await s.Notify(s.Service(s.Verifier()));
+        var current = await s.Current();
+        Assert.Equal(held.VerificationRevision, current.VerificationRevision);
+        Assert.Equal(held.ReportedAmountAtomic, current.ReportedAmountAtomic); Assert.Equal(held.VerifiedAmountAtomic, current.VerifiedAmountAtomic);
+        Assert.Equal(held.ReportedSignature, current.ReportedSignature); Assert.Equal(held.VerificationReason, current.VerificationReason);
+        clock.Advance(FlowReceiptNotificationDispatcher.ReplayDelay); await Dispatcher(h, clock).DispatchAsync();
+        Assert.False(h.Requests.TryRead(out _)); await s.AssertNoPayment(); Assert.Equal(0, invoiceEvents);
+    }
+
+    private sealed class UnavailableReconciliation : IFlowReconciliationService
+    {
+        public Task ReconcileAsync(string storeId, string flowId, CancellationToken ct = default) => throw new IOException("synthetic outage");
+        public Task ReconcileOutstandingAsync(CancellationToken ct = default) => throw new IOException("synthetic outage");
+    }
+    private sealed class NoRepair : IFlowInvoiceRecoveryService
+    { public Task RepairRecordedSettlementsAsync(CancellationToken ct = default) => Task.CompletedTask; }
 
     private sealed class Observation(SolanaReceiptObservation observation) : ISolanaReceiptVerifier
     {

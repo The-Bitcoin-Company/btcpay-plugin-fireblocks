@@ -12,7 +12,7 @@ Flow needs an ordinary receiving address, a Dynamic environment/token and webhoo
 
 Legacy operators: read the [upgrade and pending-sweep reconciliation guide](docs/flow-upgrade.md) before upgrading. No migration moves funds or removes remote wallets; legacy local transaction references remain in the database.
 
-Current release candidate: **0.1.7** for **BTCPay Server 2.5.x**, targeting **2.5.0**. See the [release notes](docs/release-0.1.7.md) and [prior 0.1.6 isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
+Current release candidate: **0.1.8** for **BTCPay Server 2.5.x**, targeting **2.5.0**. See the [release notes](docs/release-0.1.8.md) and [prior 0.1.6 isolated-host evidence](docs/release-0.1.6.md). BTCPay 2.4.x operators must use 0.1.5 until upgrading their host.
 
 ## Prerequisites
 
@@ -111,7 +111,7 @@ Named volumes retain BTCPay, PostgreSQL, NBXplorer, and regtest chain data betwe
 The build container uses the same **.NET SDK 10.0.405** and **BTCPay v2.5.0** source pin as CI. The harness pairs it with **NBXplorer 2.6.24**.
 It publishes to `artifacts/dev-plugin`, which is mounted read-only at
 `/datadir/Plugins/BTCPayServer.Plugins.Fireblocks` in the BTCPay container. Confirm startup by
-looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.7` in the logs or by opening
+looking for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.8` in the logs or by opening
 **Server Settings → Plugins**. Seeding configures Fireblocks Flow against the disposable fake provider,
 so no real Dynamic environment or credential is needed locally.
 
@@ -185,7 +185,7 @@ back up any existing settings first. The file is ignored by the host checkout. F
 source checkout, set `DEBUG_PLUGINS` to the same absolute DLL path in that checkout's development settings.
 Rebuild after changes and restart BTCPay (or use a breakpoint in `Plugin.Execute` in your debugger).
 
-Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.7` in the startup logs and the entry
+Look for `Running plugin BTCPayServer.Plugins.Fireblocks - 0.1.8` in the startup logs and the entry
 in **Server Settings → Plugins**. Configure the store through **Plugins → Fireblocks Flow**.
 Delete the generated `appsettings.dev.json` (or remove its `DEBUG_PLUGINS` entry) to unregister.
 Stop development dependencies with `docker compose down` from `BTCPayServer.Tests` when finished.
@@ -231,7 +231,7 @@ bit-for-bit reproducibility across different operating systems or dependency fee
 Download `fireblocks-plugin` from a workflow run's **Artifacts** section (including PR builds);
 GitHub wraps the package files in an outer ZIP. Test results are uploaded separately.
 For a release, update the project `<Version>`, `version` in `flake.nix`, and the version assertion
-in `PluginTests.cs` (the plugin reads its version from assembly metadata), and the current release documentation. After human approval and merge, push the matching tag (`v0.1.7` for this change). Mismatched tags fail before building.
+in `PluginTests.cs` (the plugin reads its version from assembly metadata), and the current release documentation. Publication/tagging (`v0.1.8` for this candidate) is a separate operator-approved step after manual testing and merge; passing checks alone do not authorize it. Mismatched tags fail before building.
 Both package checks require the version and the published views and SVG to be present as expected.
 After both the archive and Nix gates pass, the tag workflow creates a GitHub release and attaches the `.btcpay`,
 `.btcpay.json`, and checksums. Rerunning a tag build replaces that release's assets.
@@ -240,7 +240,7 @@ Verify downloads with `sha256sum --check SHA256SUMS`. Install the `.btcpay` file
 BTCPay instance's **Server Settings → Plugins → Upload Plugin** and restart when prompted.
 The metadata and checksums are companion files, not separate plugins. Release packages contain the same payment-link, authenticated webhook, reconciliation, and BTCPay settlement integration.
 
-### 0.1.7 staging build and release acceptance
+### 0.1.8 staging build and release acceptance
 
 Use the non-release installable artifact for testing. **Do not tag or publish until human approval and the [isolated devnet sweep acceptance](docs/manual-solana-sweeps.md#fresh-environment-evidence) are complete.** The previous [fresh-install wallet recovery acceptance](docs/solana-server-wallet.md#operator-devnet-acceptance) remains distinct from transfer evidence. The live Flow request changes and their separate pending tenant checks are described in the [quote peg and merchant fee pilot](docs/flow-quote-fee.md). Base Sepolia checkout remains unchanged.
 
@@ -248,8 +248,9 @@ Verify the top-level Fireblocks fire icon and label align with the neighboring L
 
 Use a disposable BTCPay 2.5.0 regtest instance and the [local fake provider](#local-fake-provider-and-failure-modes), not live credentials or funds. Replace the harness's normal plugin publish directory with the built package contents when testing the directory install, or upload the `.btcpay` on a fresh instance. Do not mix installs.
 
-- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.7 and `sha256sum --check SHA256SUMS` passes.
+- Check both packages for the nonempty `Resources/fireblocks.svg` and required Razor views. Verify the archive metadata is 0.1.8 and `sha256sum --check SHA256SUMS` passes.
 - Sign in as a store owner, follow **Plugins → Fireblocks Flow**, and verify the decorative fire icon left of one label, with no trailing badge. Check normal/active colors in light/dark themes, the rendered configuration page, and that checkout is disabled for an unconfigured store. Check that the configuration route requires store-settings permission.
+- Exercise the [native receipt webhook subscription, restart and redelivery checklist](docs/flow-receipt-webhooks.md#before-release), including held results without payments, owning-store isolation, exact amounts and deduplication. No notification alone authorizes fulfillment.
 - Exercise the offline synthetic receipt tests described below. The HTTP Flow fake cannot supply independent Solana proof and no longer provides a live-profile payment-credit shortcut. Verify generic unavailable checkout text when the receipt RPC is unset, and that the checkout image URL (normally `/Resources/fireblocks.svg`) returns HTTP 200 with `image/svg+xml`.
 - Save a synthetic destination A, then edit it to B with both credential fields blank, navigate away, and reopen the form. Verify B in the form and in `GET /api/v1/stores/<store-id>/payment-methods/FIREBLOCKS-FLOW?includeConfig=true`, without exposing either secret. Use the offline destination-edit and receipt fixtures, not the HTTP fake, for credit assertions.
 - Verify a new invoice's stored Flow creation request uses B, while the old attempt still has A and its original settlement evidence. For an upgrade, retain a restricted export of any legacy collection-vault/sweep settings, including unresolved transaction references: those settings must remain unchanged, no Core/vault actions should be present, and no vault operation should run. Manual Solana sweeps require a newly activated owning signer and explicit confirmation; legacy settings never authorize them. Use a synthetic in-flight attempt across a migration in the offline fixtures: without independent receipt proof it must stay uncredited; with supported proof it recovers exactly once. Follow the [upgrade guide](docs/flow-upgrade.md); never start an old spending worker to perform this check.
@@ -420,7 +421,7 @@ Live Solana payment rows retain currency `USDC`, six-decimal divisibility and th
 | Situation                               | Behavior                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Defensive partial/underpayment handling | Live profile: record only exact completed settlement evidence; BTCPay applies partial accounting. Base Sepolia USD profile: actual delivery below its authoritative quote, a changed USD request/currency, deposit mode or insufficient quote evidence cannot credit. Dynamic documents short payments as rejected in payment mode; contradictory completed-underquote fixtures remain rejected defensively. |
-| Overpayment                             | Live profile: compare actual verified gross wallet receipt with original requested USD × (1 + 10% + immutable wallet fee fraction). At or above that exact boundary, hold without credit as `OverpaymentReview` in the existing store result. Below it, record the fully proved Flow-reported settlement (not an additional fee); native BTCPay `PaidOver` behavior is unchanged. For 100 USDC: 110.10 at 10 bps, 110.00 with fees disabled. Fractions add, not compound. No alarm-delivery transport is added. Base Sepolia retains its separate original-USD credit policy.                                                                                                                                         |
+| Overpayment                             | Live profile: compare actual verified gross wallet receipt with original requested USD × (1 + 10% + immutable wallet fee fraction). At or above that exact boundary, hold without credit as `OverpaymentReview` in the existing store result. Below it, record the fully proved Flow-reported settlement (not an additional fee); native BTCPay `PaidOver` behavior is unchanged. For 100 USDC: 110.10 at 10 bps, 110.00 with fees disabled. Fractions add, not compound. The optional native receipt webhook reports the persisted hold without changing accounting. Base Sepolia retains its separate original-USD credit policy.                                                                                                                                         |
 | Expired link/late settlement            | Do not discard authoritative funds evidence. BTCPay applies its normal late-payment behavior rather than treating execution time as settlement.                                                                                     |
 | Multiple attempts                       | Reconcile each stored Flow binding independently; each distinct verified transaction can be a payment, subject to BTCPay idempotence.                                                                                               |
 | Risk review/hold                        | Keep the attempt outstanding without a payment; a later authoritative acceptable risk state can settle it.                                                                                                                          |
@@ -429,7 +430,7 @@ Live Solana payment rows retain currency `USDC`, six-decimal divisibility and th
 
 ### Operational diagnostics
 
-Store-settings operators can sign in and read `GET /stores/<store-id>/fireblocks/receipts/<invoice-id>`. The cookie-authenticated owning-store policy returns only that store's attempts: `attemptId`, `state`, bounded `reason`, `observedAt`, `revision`, `reportedAmountAtomic`, `verifiedAmountAtomic`, and `retryAt`. No customer details, provider/RPC payloads, errors, URL, credentials or other-store claim identity are returned. This read-only result exists **without a payment** and is reusable by a future native BTCPay webhook trigger; this release sends no new outbound notifications.
+Store-settings operators can sign in and read `GET /stores/<store-id>/fireblocks/receipts/<invoice-id>`. The cookie-authenticated owning-store policy returns only that store's attempts: `attemptId`, `state`, bounded `reason`, `observedAt`, `revision`, `reportedAmountAtomic`, `verifiedAmountAtomic`, and `retryAt`. No customer details, provider/RPC payloads, errors, URL, credentials or other-store claim identity are returned. This read-only result exists **without a payment**. Version 0.1.8 also exposes it through the opt-in native store event **`FireblocksFlowReceiptVerificationChanged`**: see the [v1 event contract, subscription setup, examples and recovery guarantees](docs/flow-receipt-webhooks.md). Native BTCPay owns filtering, signing, history, retries and redelivery. No custom outbound settings or transport are added; receipt notifications never authorize fulfillment or replace normal invoice/payment events.
 
 - `not_observed`: no new receipt observation, including untouched historical payments. Never infer verified from historical `Settled` alone.
 - `pending`: normal unpaid/execution/settlement progress is `AwaitingProvider`, polled every minute without accumulating verification failures. Ordinary no-payment cancellation/expiry is `ProviderTerminal` only when there is no prior reported settlement signature or reservation, with no receipt retry after the terminal transition. `ProviderUnavailable`, `ConfigurationMissing`/`ConfigurationInvalid`, `RpcUnavailable` and `NotFinalized` are distinct retryable verification/service problems; no credit. Restore original credentials/trusted RPC configuration or wait for finality/history recovery.
