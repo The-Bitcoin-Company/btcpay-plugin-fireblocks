@@ -8,7 +8,8 @@ public sealed class FlowReconciliationHostedService(
     IFlowReconciliationService reconciliation,
     IFlowInvoiceRecoveryService invoiceRecovery,
     ILogger<FlowReconciliationHostedService> logger,
-    TimeSpan? pollInterval = null) : BackgroundService
+    TimeSpan? pollInterval = null,
+    FlowReceiptNotificationDispatcher? receiptNotifications = null) : BackgroundService
 {
     private readonly TimeSpan _pollInterval = pollInterval ?? TimeSpan.FromMinutes(1);
 
@@ -36,6 +37,15 @@ public sealed class FlowReconciliationHostedService(
             catch (Exception) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogWarning("The periodic Flow reconciliation pass failed; the next pass will retry");
+            }
+            try
+            {
+                if (receiptNotifications is not null)
+                    await receiptNotifications.DispatchAsync(stoppingToken);
+            }
+            catch (Exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Receipt notification recovery failed; payment accounting is unchanged and the next pass will retry");
             }
             try
             {

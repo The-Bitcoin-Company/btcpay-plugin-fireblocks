@@ -77,14 +77,17 @@ public sealed class FlowReceiptNotificationTests(ResetDatabase database) : IClas
         Assert.Single(await db.ReceiptNotifications.Where(n => n.AttemptId == attempt.Id).ToArrayAsync());
     }
 
-    [Fact]
-    public async Task HistoricalObservationIsNotBackfilledByUnchangedPolling()
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public async Task HistoricalObservationIsNotBackfilledByUnchangedPolling(bool observed)
     {
         var attempt = await Seed();
         await using var db = database.CreateDbContext();
+        var oldRevision = observed ? 7L : 0L;
         await db.PaymentAttempts.Where(a => a.Id == attempt.Id).ExecuteUpdateAsync(u => u
-            .SetProperty(a => a.VerificationObservedAt, ReceiptFixture.Now)
-            .SetProperty(a => a.VerificationRevision, 7L));
+            .SetProperty(a => a.VerificationObservedAt, observed ? ReceiptFixture.Now : (DateTimeOffset?)null)
+            .SetProperty(a => a.ReceiptNotificationBaselined, true)
+            .SetProperty(a => a.VerificationRevision, oldRevision));
         var repository = new FlowPaymentAttemptRepository(database);
         var current = (await repository.GetByFlowIdAsync(attempt.StoreId, attempt.FlowId!))!;
         Assert.True(await repository.ObserveReceiptAsync(current,
@@ -92,7 +95,7 @@ public sealed class FlowReceiptNotificationTests(ResetDatabase database) : IClas
         Assert.False(await db.ReceiptNotifications.AnyAsync(n => n.AttemptId == attempt.Id));
         Assert.True(await repository.ObserveReceiptAsync(current,
             new(ReceiptVerificationState.Pending, ReceiptReason.NotFinalized), null, ReceiptFixture.Now.AddMinutes(2)));
-        Assert.Equal(8, (await db.ReceiptNotifications.SingleAsync(n => n.AttemptId == attempt.Id)).Revision);
+        Assert.Equal(oldRevision + 1, (await db.ReceiptNotifications.SingleAsync(n => n.AttemptId == attempt.Id)).Revision);
     }
 
     [Fact]

@@ -41,7 +41,8 @@ public sealed class ResetDatabase : IDisposable, IDbContextFactory<FireblocksDbC
         if (!process.WaitForExit(30000)) { process.Kill(true); throw new TimeoutException(name); }
         if (process.ExitCode != 0) throw new InvalidOperationException(name + ": " + error.Result + output.Result);
     }
-    public ResetDatabase()
+    public ResetDatabase() : this(false) { }
+    internal ResetDatabase(bool migrateHost)
     {
         Directory.CreateDirectory(root);
         Run("initdb", "-D", root + "/data", "-A", "trust", "-U", "fixture", "--no-locale", "--encoding=UTF8");
@@ -49,7 +50,8 @@ public sealed class ResetDatabase : IDisposable, IDbContextFactory<FireblocksDbC
         connection = $"Host={root};Database=postgres;Username=fixture;Pooling=false";
         Stores = new ApplicationDbContextFactory(Options.Create(new DatabaseOptions { ConnectionString = connection }), NullLoggerFactory.Instance);
         using var host = Stores.CreateContext();
-        host.Database.EnsureCreated();
+        if (migrateHost) host.Database.Migrate();
+        else host.Database.EnsureCreated();
         using var flow = CreateDbContext();
         flow.Database.ExecuteSqlRaw(flow.Database.GenerateCreateScript());
     }

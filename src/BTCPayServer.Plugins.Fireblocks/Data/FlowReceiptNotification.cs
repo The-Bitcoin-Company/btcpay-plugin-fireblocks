@@ -11,5 +11,6 @@ public sealed class FlowReceiptNotification
     public string Receipt { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? NextDispatchAt { get; set; }
+    public DateTimeOffset? AbandonedAt { get; set; }
     public string? WebhookIds { get; set; }
 }

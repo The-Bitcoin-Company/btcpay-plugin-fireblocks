@@ -664,6 +664,8 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         Assert.All(claims, c => Assert.Null(c.Proof));
         Assert.All(await context.PaymentAttempts.AsNoTracking().ToArrayAsync(), a =>
         { Assert.Equal(FlowAttemptState.Settled, a.State); Assert.Null(a.VerificationObservedAt); Assert.Null(a.ReceiptProof); });
+        Assert.All(await context.PaymentAttempts.AsNoTracking().ToArrayAsync(), a => Assert.True(a.ReceiptNotificationBaselined));
+        Assert.Empty(await context.ReceiptNotifications.ToArrayAsync());
         Assert.False(context.Database.HasPendingModelChanges());
     }
 
@@ -709,7 +711,7 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         { var result = await inner.VerifyAsync(request, ct); await after(); return result; }
     }
 
-    private sealed class ReceiptScenario(ResetDatabase database) : IAsyncDisposable
+    internal sealed class ReceiptScenario(ResetDatabase database) : IAsyncDisposable
     {
         public FlowPaymentAttempt Attempt { get; private set; } = null!;
         public FireblocksStoreConfig Config { get; } = TestData.Config();

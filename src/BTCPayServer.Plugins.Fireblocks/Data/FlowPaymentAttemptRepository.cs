@@ -300,7 +300,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
                 // this handoff. No scan/backfill of historical results on upgrade.
                 var original = context.Entry(current).OriginalValues;
                 if (current.VerificationObservedAt is not null &&
-                    (original.GetValue<DateTimeOffset?>(nameof(FlowPaymentAttempt.VerificationObservedAt)) is null ||
+                    (!current.ReceiptNotificationBaselined ||
                      original.GetValue<long>(nameof(FlowPaymentAttempt.VerificationRevision)) != current.VerificationRevision))
                     context.ReceiptNotifications.Add(new FlowReceiptNotification
                     {
@@ -308,6 +308,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
                         Revision = current.VerificationRevision, CreatedAt = DateTimeOffset.UtcNow,
                         Receipt = JsonSerializer.Serialize(FlowReceiptVerificationResult.FromAttempt(current))
                     });
+                if (current.VerificationObservedAt is not null) current.ReceiptNotificationBaselined = true;
                 await context.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
             }

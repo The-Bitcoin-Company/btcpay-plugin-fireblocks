@@ -58,6 +58,7 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         attempt.Property(a => a.VerificationReason).HasColumnName("verification_reason").HasConversion<int>();
         attempt.Property(a => a.VerificationRevision).HasColumnName("verification_revision").IsConcurrencyToken();
         attempt.Property(a => a.VerificationObservedAt).HasColumnName("verification_observed_at");
+        attempt.Property(a => a.ReceiptNotificationBaselined).HasColumnName("receipt_notification_baselined");
         attempt.Property(a => a.ReportedAmountAtomic).HasColumnName("reported_amount_atomic").HasMaxLength(78);
         attempt.Property(a => a.ReportedSignature).HasColumnName("reported_signature").HasMaxLength(128);
         attempt.Property(a => a.VerifiedAmountAtomic).HasColumnName("verified_amount_atomic").HasMaxLength(78);
@@ -89,6 +90,7 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         notification.Property(n => n.Receipt).HasColumnName("receipt").IsRequired();
         notification.Property(n => n.CreatedAt).HasColumnName("created_at");
         notification.Property(n => n.NextDispatchAt).HasColumnName("next_dispatch_at");
+        notification.Property(n => n.AbandonedAt).HasColumnName("abandoned_at");
         notification.Property(n => n.WebhookIds).HasColumnName("webhook_ids");
         notification.HasIndex(n => n.NextDispatchAt).HasDatabaseName("ix_fireblocks_receipt_notifications_dispatch");
 

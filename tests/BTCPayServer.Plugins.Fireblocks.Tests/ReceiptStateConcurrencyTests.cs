@@ -53,6 +53,7 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         Assert.Equal(FlowAttemptState.Cancelled, persisted.State);
         Assert.Null(persisted.SettlementTransactionId); Assert.Null(persisted.ReceiptProof);
         Assert.False(await context.ReceiptClaims.AnyAsync(c => c.AttemptId == id));
+        Assert.False(await context.ReceiptNotifications.AnyAsync(n => n.AttemptId == id));
         await using var host = database.Stores.CreateContext();
         Assert.False(await host.Payments.AnyAsync(p => p.InvoiceDataId == id));
         await context.PaymentAttempts.Where(a => a.Id == id).ExecuteDeleteAsync();
@@ -108,6 +109,11 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         Assert.Equal(candidate.ProviderStatus, current.ProviderStatus); Assert.Equal(candidate.RiskStatus, current.RiskStatus);
         Assert.Equal(candidate.LastReconciledAt, current.LastReconciledAt); Assert.Equal(candidate.VerificationRetryAt, current.VerificationRetryAt);
         Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof);
+        var notifications = await context.ReceiptNotifications.AsNoTracking().Where(n => n.AttemptId == original.Id)
+            .OrderBy(n => n.Revision).ToArrayAsync();
+        Assert.Equal(new long[] { 1, 2 }, notifications.Select(n => n.Revision));
+        Assert.Equal(new[] { "AwaitingProvider", "OverpaymentReview" }, notifications.Select(n =>
+            JsonSerializer.Deserialize<FlowReceiptVerificationResult>(n.Receipt)!.Reason));
         await context.PaymentAttempts.Where(a => a.Id == original.Id).ExecuteDeleteAsync();
     }
 

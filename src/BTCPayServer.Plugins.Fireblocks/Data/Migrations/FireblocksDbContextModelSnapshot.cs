@@ -136,6 +136,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                     b.Property<int>("VerificationReason").HasColumnName("verification_reason");
                     b.Property<long>("VerificationRevision").IsConcurrencyToken().HasColumnName("verification_revision");
                     b.Property<DateTimeOffset?>("VerificationObservedAt").HasColumnName("verification_observed_at");
+                    b.Property<bool>("ReceiptNotificationBaselined").HasColumnName("receipt_notification_baselined");
                     b.Property<string>("ReportedAmountAtomic").HasMaxLength(78).HasColumnName("reported_amount_atomic");
                     b.Property<string>("ReportedSignature").HasMaxLength(128).HasColumnName("reported_signature");
                     b.Property<string>("VerifiedAmountAtomic").HasMaxLength(78).HasColumnName("verified_amount_atomic");
@@ -176,6 +177,7 @@ namespace BTCPayServer.Plugins.Fireblocks.Data.Migrations
                     b.Property<string>("Receipt").IsRequired().HasColumnName("receipt");
                     b.Property<DateTimeOffset>("CreatedAt").HasColumnName("created_at");
                     b.Property<DateTimeOffset?>("NextDispatchAt").HasColumnName("next_dispatch_at");
+                    b.Property<DateTimeOffset?>("AbandonedAt").HasColumnName("abandoned_at");
                     b.Property<string>("WebhookIds").HasColumnName("webhook_ids");
                     b.HasKey("StoreId", "InvoiceId", "AttemptId", "Revision");
                     b.HasIndex("NextDispatchAt").HasDatabaseName("ix_fireblocks_receipt_notifications_dispatch");
