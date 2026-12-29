@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Data.Common;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BTCPayServer;
@@ -17,6 +19,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -218,6 +221,110 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         var current = await scenario.Current(); await scenario.AssertNoPayment();
         Assert.Equal(FlowAttemptState.Cancelled, current.State); Assert.Equal(ReceiptVerificationState.Pending, current.VerificationState);
         Assert.Equal(ReceiptReason.ProviderTerminal, current.VerificationReason); Assert.Equal(0, current.VerificationFailures); Assert.Null(current.VerificationRetryAt);
+    }
+
+    [Theory]
+    [InlineData("expired", true)][InlineData("cancelled", true)][InlineData("unpaid", true)]
+    [InlineData("routing", true)][InlineData("settling", true)]
+    [InlineData("expired", false)][InlineData("cancelled", false)][InlineData("unpaid", false)]
+    [InlineData("routing", false)][InlineData("settling", false)]
+    public async Task ReportedUnreservedReceiptSurvivesContradictoryLifecycle(string lifecycle, bool alreadyHeld)
+    {
+        await using var scenario = await ReceiptScenario.Create(database, amount: "110100000", invoiceUsd: 100m, merchantFee: true, feeBps: 10);
+        var events = new List<string>();
+        using var subscription = scenario.Events.Subscribe<InvoiceEvent>(e => events.Add(e.Name));
+        using var updateSubscription = scenario.Events.Subscribe<InvoiceNeedUpdateEvent>(_ => events.Add("update"));
+        var firstVerifier = alreadyHeld ? scenario.Verifier() : ReceiptFixture.Verifier(new ReceiptFixture.Rpc(scenario.Transaction, "finality"));
+        await scenario.Service(firstVerifier).ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        var before = await scenario.Current();
+        Assert.Null(before.SettlementTransactionId); Assert.Null(before.ReceiptProof);
+        Assert.Equal(scenario.TransactionId, before.ReportedSignature); Assert.Equal("110100000", before.ReportedAmountAtomic);
+        Assert.Equal(alreadyHeld ? ReceiptReason.OverpaymentReview : ReceiptReason.NotFinalized, before.VerificationReason);
+        Assert.Equal(alreadyHeld ? "110100000" : null, before.VerifiedAmountAtomic);
+        scenario.SnapshotMutation = node => SetLifecycleSnapshot(node, lifecycle);
+        var rpc = new ReceiptFixture.Rpc(scenario.Transaction);
+        var service = scenario.Service(ReceiptFixture.Verifier(rpc));
+        for (var poll = 0; poll < 2; poll++)
+        {
+            var previous = await scenario.Current();
+            scenario.Clock.Advance(previous.VerificationRetryAt!.Value - scenario.Clock.GetUtcNow() + TimeSpan.FromSeconds(1));
+            await service.ReconcileOutstandingAsync();
+            var current = await scenario.Current();
+            Assert.Equal(FlowAttemptState.Created, current.State);
+            Assert.Equal(ReceiptVerificationState.Held, current.VerificationState);
+            Assert.Equal(alreadyHeld ? before.VerificationReason : ReceiptReason.ProviderEvidenceHeld, current.VerificationReason);
+            Assert.Equal(before.ReportedSignature, current.ReportedSignature);
+            Assert.Equal(before.ReportedAmountAtomic, current.ReportedAmountAtomic);
+            Assert.Equal(before.VerifiedAmountAtomic, current.VerifiedAmountAtomic);
+            Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof);
+            Assert.True(current.VerificationObservedAt > previous.VerificationObservedAt);
+            Assert.NotNull(current.VerificationRetryAt);
+            Assert.Contains(await scenario.Repository.ListOutstandingAsync(500, eligibleAt: current.VerificationRetryAt), a => a.Id == current.Id);
+        }
+        await scenario.AssertNoPayment(); Assert.Empty(events); Assert.Equal(0, rpc.Calls);
+    }
+
+    [Fact]
+    public async Task StaleTerminalPollCannotCancelConcurrentlyRegisteredUnreservedReceipt()
+    {
+        await using var scenario = await ReceiptScenario.Create(database, amount: "110100000", invoiceUsd: 100m, merchantFee: true, feeBps: 10);
+        var events = new List<string>();
+        using var subscription = scenario.Events.Subscribe<InvoiceEvent>(e => events.Add(e.Name));
+        using var updateSubscription = scenario.Events.Subscribe<InvoiceNeedUpdateEvent>(_ => events.Add("update"));
+        scenario.SnapshotMutation = node => SetLifecycleSnapshot(node, "expired");
+        await using var context = database.CreateDbContext();
+        var gate = new TerminalUpdateGate();
+        var factory = new TestDbContextFactory(new DbContextOptionsBuilder<FireblocksDbContext>()
+            .UseNpgsql(context.Database.GetConnectionString()).AddInterceptors(gate).Options);
+        var stalePoll = scenario.Service(scenario.Verifier(), repository: new FlowPaymentAttemptRepository(factory))
+            .ReconcileAsync(scenario.Attempt.StoreId, scenario.Attempt.FlowId!);
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        FlowPaymentAttempt candidate;
+        try
+        {
+            candidate = await scenario.Current();
+            Assert.True(await scenario.Repository.RegisterReceiptCandidateAsync(candidate, scenario.Evidence(), scenario.Clock.GetUtcNow()));
+            var observation = await scenario.Verifier().VerifyAsync(SolanaReceiptRequest.Create(candidate, scenario.Evidence()));
+            Assert.Equal(ReceiptReason.OverpaymentReview, observation.Reason);
+            Assert.True(await scenario.Repository.ObserveReceiptAsync(candidate, observation, scenario.Evidence().AmountAtomic, scenario.Clock.GetUtcNow()));
+            candidate.Error = "Settlement receipt requires review."; candidate.ProviderStatus = "source_confirmed"; candidate.RiskStatus = "cleared";
+            await scenario.Repository.UpdateReconciliationDiagnosticAsync(candidate);
+        }
+        finally { gate.Release.TrySetResult(); }
+        await stalePoll;
+        var current = await scenario.Current();
+        Assert.Equal(FlowAttemptState.Created, current.State); Assert.Equal(ReceiptReason.OverpaymentReview, current.VerificationReason);
+        Assert.Equal(candidate.ReportedSignature, current.ReportedSignature); Assert.Equal(candidate.ReportedAmountAtomic, current.ReportedAmountAtomic);
+        Assert.Equal(candidate.VerifiedAmountAtomic, current.VerifiedAmountAtomic); Assert.Equal(candidate.Error, current.Error);
+        Assert.Equal(candidate.ProviderStatus, current.ProviderStatus); Assert.Equal(candidate.RiskStatus, current.RiskStatus);
+        Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof);
+        Assert.Contains(await scenario.Repository.ListOutstandingAsync(500, eligibleAt: current.VerificationRetryAt), a => a.Id == current.Id);
+        await scenario.AssertNoPayment(); Assert.Empty(events);
+    }
+
+    private static void SetLifecycleSnapshot(JsonObject node, string lifecycle)
+    {
+        var terminal = lifecycle is "expired" or "cancelled";
+        var processing = lifecycle is "routing" or "settling";
+        node["status"] = terminal ? lifecycle : "pending";
+        node["execution"]!["status"] = terminal ? lifecycle : processing ? "source_confirmed" : "initiated";
+        node["risk"]!["status"] = "unknown";
+        node["settlement"] = new JsonObject { ["status"] = processing ? lifecycle : "none",
+            ["amountAtomic"] = processing ? "0" : null, ["amount"] = processing ? "0" : null };
+    }
+
+    private sealed class TerminalUpdateGate : DbCommandInterceptor
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData data, InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            var where = command.CommandText.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
+            if (where >= 0 && Regex.IsMatch(command.CommandText[..where], @"\bstate""?\s*=", RegexOptions.CultureInvariant))
+            { Entered.TrySetResult(); await Release.Task.WaitAsync(ct); }
+            return result;
+        }
     }
 
     [Fact]
@@ -669,8 +776,8 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         public BtcPayFlowPaymentRecorder CreateRecorder(IFlowPaymentAttemptRepository repository) => new(Invoices,
             new PaymentService(Events, database.Stores, new PaymentMethodHandlerDictionary([Handler]), Invoices), Handler, Events, repository);
         public ISolanaReceiptVerifier Verifier() => ReceiptFixture.Verifier(new ReceiptFixture.Rpc(Transaction), clock: Clock);
-        public FlowReconciliationService Service(ISolanaReceiptVerifier verifier, IFlowPaymentRecorder? recorder = null) =>
-            new(Repository, new Configurations(Config), new FakeFlowApiClient { FlowHandler = _ => Task.FromResult(Snapshot()) }, recorder ?? Recorder,
+        public FlowReconciliationService Service(ISolanaReceiptVerifier verifier, IFlowPaymentRecorder? recorder = null, IFlowPaymentAttemptRepository? repository = null) =>
+            new(repository ?? Repository, new Configurations(Config), new FakeFlowApiClient { FlowHandler = _ => Task.FromResult(Snapshot()) }, recorder ?? Recorder,
                 Clock, NullLogger<FlowReconciliationService>.Instance, new FireblocksStoreGuard(database.Stores, database, new HttpContextAccessor()), verifier);
         public async Task Notify(IFlowReconciliationService reconciliation)
         {

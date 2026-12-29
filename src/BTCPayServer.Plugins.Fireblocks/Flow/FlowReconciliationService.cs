@@ -103,6 +103,19 @@ public sealed class FlowReconciliationService(
         attempt.Error = null;
 
         var bindingError = ValidateBinding(attempt, snapshot);
+        // A reported destination signature is settlement evidence before a proof
+        // or reservation exists. Lifecycle regressions cannot erase that evidence
+        // or retire its reconciliation, including an existing overpayment hold.
+        if (attempt.ReportedSignature is not null &&
+            (snapshot.Settlement?.Status != "completed" || snapshot.Execution?.Status != "source_confirmed" ||
+             snapshot.Status is "cancelled" or "failed" or "abandoned"))
+        {
+            attempt.Error = bindingError ?? "Provider lifecycle contradicts previously reported settlement; existing receipt evidence requires review.";
+            await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Held,
+                attempt.VerificationState == ReceiptVerificationState.Held ? attempt.VerificationReason : ReceiptReason.ProviderEvidenceHeld,
+                attempt.VerifiedAmountAtomic), attempt.ReportedAmountAtomic, cancellationToken);
+            return;
+        }
         if (bindingError is not null)
         {
             attempt.Error = bindingError;
@@ -112,14 +125,14 @@ public sealed class FlowReconciliationService(
         if (snapshot.Status is "cancelled" or "expired" or "failed" &&
             snapshot.Execution?.Status == snapshot.Status && snapshot.Settlement?.Status == "none" &&
             !HasPaymentEvidence(snapshot) && OriginalConfigurationMatches(attempt, snapshot) &&
-            attempt.SettlementTransactionId is null && attempt.SettlementAmountAtomic is null &&
+            attempt.ReportedSignature is null && attempt.SettlementTransactionId is null && attempt.SettlementAmountAtomic is null &&
             attempt.SettlementAmount is null && attempt.SettlementCompletedAt is null)
         {
             attempt.State = snapshot.Status == "failed" ? FlowAttemptState.Failed : FlowAttemptState.Cancelled;
             attempt.Error = "Provider confirmed terminal execution without reported payment or settlement. Late deposits still require manual accounting.";
             await SaveUnverifiedAsync(attempt, new(ReceiptVerificationState.Pending, ReceiptReason.ProviderTerminal), Reported(snapshot), cancellationToken);
             await repository.UpdateReconciliationTerminalAsync(attempt, cancellationToken);
-            // A prior reservation still prevents a terminal transition.
+            // Concurrent candidate registration or reservation still prevents a terminal transition.
             await repository.UpdateReconciliationDiagnosticAsync(attempt, cancellationToken);
             return;
         }

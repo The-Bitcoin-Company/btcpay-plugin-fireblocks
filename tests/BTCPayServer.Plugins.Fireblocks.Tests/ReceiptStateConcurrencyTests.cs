@@ -58,6 +58,84 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         await context.PaymentAttempts.Where(a => a.Id == id).ExecuteDeleteAsync();
     }
 
+    [Fact]
+    public async Task AtomicTerminalUpdateRejectsFreshUnreservedReportedSignature()
+    {
+        var repository = new FlowPaymentAttemptRepository(database);
+        var (original, evidence) = await SeedReportedAttemptAsync(repository);
+        var held = await RegisterHeldCandidateAsync(repository, original, evidence);
+        var terminal = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
+        terminal.State = FlowAttemptState.Cancelled; terminal.Error = "Unpaid terminal snapshot.";
+        await repository.UpdateReconciliationTerminalAsync(terminal);
+        var current = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
+        Assert.Equal(FlowAttemptState.Created, current.State);
+        Assert.Equal(held.ReportedSignature, current.ReportedSignature);
+        Assert.Equal(held.ReportedAmountAtomic, current.ReportedAmountAtomic);
+        Assert.Equal(held.VerifiedAmountAtomic, current.VerifiedAmountAtomic);
+        Assert.Equal(ReceiptReason.OverpaymentReview, current.VerificationReason); Assert.Equal(held.Error, current.Error);
+        Assert.Null(current.SettlementTransactionId);
+        await using var context = database.CreateDbContext();
+        await context.PaymentAttempts.Where(a => a.Id == original.Id).ExecuteDeleteAsync();
+    }
+
+    [Theory]
+    [InlineData(false)][InlineData(true)]
+    public async Task StaleLifecycleObservationAndDiagnosticCannotOverwriteConcurrentCandidate(bool terminal)
+    {
+        var repository = new FlowPaymentAttemptRepository(database);
+        var (original, evidence) = await SeedReportedAttemptAsync(repository);
+        var stale = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
+        stale.ProviderStatus = terminal ? "expired" : "initiated"; stale.RiskStatus = "unknown"; stale.Error = "Stale lifecycle snapshot.";
+        stale.LastReconciledAt = ReceiptFixture.Now.AddSeconds(1);
+        await using var context = database.CreateDbContext();
+        var gate = new SavingGate();
+        var factory = new TestDbContextFactory(new DbContextOptionsBuilder<FireblocksDbContext>()
+            .UseNpgsql(context.Database.GetConnectionString()).AddInterceptors(gate).Options);
+        var staleObservation = new FlowPaymentAttemptRepository(factory).ObserveReceiptAsync(stale,
+            new(ReceiptVerificationState.Pending, terminal ? ReceiptReason.ProviderTerminal : ReceiptReason.AwaitingProvider), null, ReceiptFixture.Now.AddSeconds(1));
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        FlowPaymentAttempt candidate;
+        try { candidate = await RegisterHeldCandidateAsync(repository, original, evidence); }
+        finally { gate.Release.TrySetResult(); }
+        Assert.False(await staleObservation); // Existing verification-revision CAS must reject the late tracked save.
+        await repository.UpdateReconciliationDiagnosticAsync(stale);
+        if (terminal) { stale.State = FlowAttemptState.Cancelled; await repository.UpdateReconciliationTerminalAsync(stale); }
+        var current = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
+        Assert.Equal(FlowAttemptState.Created, current.State);
+        Assert.Equal(ReceiptVerificationState.Held, current.VerificationState); Assert.Equal(candidate.VerificationReason, current.VerificationReason);
+        Assert.Equal(candidate.ReportedSignature, current.ReportedSignature); Assert.Equal(candidate.ReportedAmountAtomic, current.ReportedAmountAtomic);
+        Assert.Equal(candidate.VerifiedAmountAtomic, current.VerifiedAmountAtomic); Assert.Equal(candidate.Error, current.Error);
+        Assert.Equal(candidate.ProviderStatus, current.ProviderStatus); Assert.Equal(candidate.RiskStatus, current.RiskStatus);
+        Assert.Equal(candidate.LastReconciledAt, current.LastReconciledAt); Assert.Equal(candidate.VerificationRetryAt, current.VerificationRetryAt);
+        Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof);
+        await context.PaymentAttempts.Where(a => a.Id == original.Id).ExecuteDeleteAsync();
+    }
+
+    private async Task<(FlowPaymentAttempt Attempt, FlowSettlementEvidence Evidence)> SeedReportedAttemptAsync(FlowPaymentAttemptRepository repository)
+    {
+        var config = TestData.Config(); config.SolanaDestinationAddress = ReceiptFixture.Address(3);
+        var id = Guid.NewGuid().ToString("N");
+        var attempt = new FlowPaymentAttempt { Id = id, StoreId = id, InvoiceId = id, FlowId = id, AttemptNumber = 1,
+            CreatedAt = ReceiptFixture.Now.AddMinutes(-5), ExpiresAt = ReceiptFixture.Now.AddMinutes(10),
+            ApiEndpoint = config.ApiEndpoint, EnvironmentId = config.EnvironmentId, RequestedUsd = 100m, State = FlowAttemptState.Created,
+            CreationRequest = JsonSerializer.Serialize(FlowPaymentRequestFactory.Create(config, id, id, 100m, 900)) };
+        await repository.AddAsync(attempt);
+        return (attempt, new FlowSettlementEvidence(ReceiptFixture.Signature(51), "110", "110000000", 110m,
+            ReceiptFixture.Now, config.SolanaDestinationAddress, null));
+    }
+
+    private static async Task<FlowPaymentAttempt> RegisterHeldCandidateAsync(FlowPaymentAttemptRepository repository,
+        FlowPaymentAttempt original, FlowSettlementEvidence evidence)
+    {
+        var candidate = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
+        Assert.True(await repository.RegisterReceiptCandidateAsync(candidate, evidence, ReceiptFixture.Now));
+        Assert.True(await repository.ObserveReceiptAsync(candidate, new(ReceiptVerificationState.Held, ReceiptReason.OverpaymentReview, evidence.AmountAtomic), evidence.AmountAtomic, ReceiptFixture.Now));
+        candidate.Error = "Settlement receipt requires review."; candidate.ProviderStatus = "source_confirmed"; candidate.RiskStatus = "cleared";
+        candidate.LastReconciledAt = ReceiptFixture.Now;
+        await repository.UpdateReconciliationDiagnosticAsync(candidate);
+        return candidate;
+    }
+
     private sealed class SavingGate : SaveChangesInterceptor
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

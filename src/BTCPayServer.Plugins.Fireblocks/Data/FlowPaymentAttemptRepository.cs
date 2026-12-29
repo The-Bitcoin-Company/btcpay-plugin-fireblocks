@@ -124,9 +124,12 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         FlowPaymentAttempt attempt,
         CancellationToken cancellationToken = default)
     {
+        // ExecuteUpdate bypasses tracked concurrency tokens: a rejected stale
+        // observation must not subsequently overwrite the newer review diagnostic.
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await context.PaymentAttempts
-            .Where(a => a.Id == attempt.Id && a.State == FlowAttemptState.Created)
+            .Where(a => a.Id == attempt.Id && a.State == FlowAttemptState.Created &&
+                a.VerificationRevision == attempt.VerificationRevision)
             .ExecuteUpdateAsync(update => update
                 .SetProperty(a => a.LastReconciledAt, attempt.LastReconciledAt)
                 .SetProperty(a => a.ProviderStatus, attempt.ProviderStatus)
@@ -138,9 +141,12 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         FlowPaymentAttempt attempt,
         CancellationToken cancellationToken = default)
     {
+        // Check evidence and its revision in the UPDATE, not just the caller's
+        // snapshot. An unreserved candidate already prevents unpaid retirement.
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await context.PaymentAttempts
             .Where(a => a.Id == attempt.Id && a.State == FlowAttemptState.Created &&
+                a.VerificationRevision == attempt.VerificationRevision && a.ReportedSignature == null &&
                 a.SettlementTransactionId == null && a.SettlementAmountAtomic == null &&
                 a.SettlementAmount == null && a.SettlementCompletedAt == null)
             .ExecuteUpdateAsync(update => update
