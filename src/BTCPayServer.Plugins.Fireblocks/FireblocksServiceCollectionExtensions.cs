@@ -69,7 +69,6 @@ public static class FireblocksServiceCollectionExtensions
         services.TryAddSingleton<IFlowPaymentRecorder, BtcPayFlowPaymentRecorder>();
         services.TryAddSingleton<IFlowReconciliationService, FlowReconciliationService>();
         services.TryAddSingleton<IFlowInvoiceRecoveryService, FlowInvoiceRecoveryService>();
-        services.TryAddSingleton<FlowReceiptNotificationDispatcher>();
         services.AddHostedService<FlowReconciliationHostedService>();
         services.TryAddSingleton<IFlowPaymentService, FlowPaymentService>();
         services.TryAddSingleton<IFlowInvoiceExpiryService, FlowInvoiceExpiryService>();

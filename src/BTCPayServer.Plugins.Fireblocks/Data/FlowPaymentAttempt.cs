@@ -42,7 +42,6 @@ public sealed class FlowPaymentAttempt
     public ReceiptVerificationState VerificationState { get; set; }
     public ReceiptReason VerificationReason { get; set; }
     public long VerificationRevision { get; set; }
-    public bool ReceiptNotificationBaselined { get; set; }
     public DateTimeOffset? VerificationObservedAt { get; set; }
     public string? ReportedAmountAtomic { get; set; }
     public string? ReportedSignature { get; set; }

@@ -3,18 +3,26 @@ using Microsoft.Extensions.Logging;
 
 namespace BTCPayServer.Plugins.Fireblocks.Flow;
 
-/// <summary>Runs immediately at startup and then recovers outstanding attempts every minute.</summary>
+/// <summary>Waits for native event subscribers at host startup, then recovers outstanding attempts every minute.</summary>
 public sealed class FlowReconciliationHostedService(
     IFlowReconciliationService reconciliation,
     IFlowInvoiceRecoveryService invoiceRecovery,
     ILogger<FlowReconciliationHostedService> logger,
-    TimeSpan? pollInterval = null,
-    FlowReceiptNotificationDispatcher? receiptNotifications = null) : BackgroundService
+    IHostApplicationLifetime applicationLifetime,
+    TimeSpan? pollInterval = null) : BackgroundService
 {
     private readonly TimeSpan _pollInterval = pollInterval ?? TimeSpan.FromMinutes(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Do not wait in StartAsync: that would prevent ApplicationStarted.
+        // All native hosted-service subscriptions exist when this token fires.
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (applicationLifetime.ApplicationStarted.Register(() => started.TrySetResult()))
+        {
+            try { await started.Task.WaitAsync(stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        }
         var invoiceRepairCompleted = false;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -37,15 +45,6 @@ public sealed class FlowReconciliationHostedService(
             catch (Exception) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogWarning("The periodic Flow reconciliation pass failed; the next pass will retry");
-            }
-            try
-            {
-                if (receiptNotifications is not null)
-                    await receiptNotifications.DispatchAsync(stoppingToken);
-            }
-            catch (Exception) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogWarning("Receipt notification recovery failed; payment accounting is unchanged and the next pass will retry");
             }
             try
             {

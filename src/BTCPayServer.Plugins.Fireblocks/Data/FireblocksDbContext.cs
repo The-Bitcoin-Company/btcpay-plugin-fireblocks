@@ -14,7 +14,6 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
     public DbSet<FlowPaymentAttempt> PaymentAttempts => Set<FlowPaymentAttempt>();
     public DbSet<FlowWebhookEvent> WebhookEvents => Set<FlowWebhookEvent>();
     public DbSet<FlowReceiptClaim> ReceiptClaims => Set<FlowReceiptClaim>();
-    public DbSet<FlowReceiptNotification> ReceiptNotifications => Set<FlowReceiptNotification>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -58,7 +57,6 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
         attempt.Property(a => a.VerificationReason).HasColumnName("verification_reason").HasConversion<int>();
         attempt.Property(a => a.VerificationRevision).HasColumnName("verification_revision").IsConcurrencyToken();
         attempt.Property(a => a.VerificationObservedAt).HasColumnName("verification_observed_at");
-        attempt.Property(a => a.ReceiptNotificationBaselined).HasColumnName("receipt_notification_baselined");
         attempt.Property(a => a.ReportedAmountAtomic).HasColumnName("reported_amount_atomic").HasMaxLength(78);
         attempt.Property(a => a.ReportedSignature).HasColumnName("reported_signature").HasMaxLength(128);
         attempt.Property(a => a.VerifiedAmountAtomic).HasColumnName("verified_amount_atomic").HasMaxLength(78);
@@ -79,20 +77,6 @@ public sealed class FireblocksDbContext(DbContextOptions<FireblocksDbContext> op
             .HasDatabaseName("ix_fireblocks_attempts_flow_id")
             .IsUnique()
             .HasFilter("flow_id IS NOT NULL");
-
-        var notification = modelBuilder.Entity<FlowReceiptNotification>();
-        notification.ToTable("fireblocks_receipt_notifications");
-        notification.HasKey(n => new { n.StoreId, n.InvoiceId, n.AttemptId, n.Revision });
-        notification.Property(n => n.StoreId).HasColumnName("store_id").HasMaxLength(100);
-        notification.Property(n => n.InvoiceId).HasColumnName("invoice_id").HasMaxLength(100);
-        notification.Property(n => n.AttemptId).HasColumnName("attempt_id").HasMaxLength(64);
-        notification.Property(n => n.Revision).HasColumnName("revision");
-        notification.Property(n => n.Receipt).HasColumnName("receipt").IsRequired();
-        notification.Property(n => n.CreatedAt).HasColumnName("created_at");
-        notification.Property(n => n.NextDispatchAt).HasColumnName("next_dispatch_at");
-        notification.Property(n => n.AbandonedAt).HasColumnName("abandoned_at");
-        notification.Property(n => n.WebhookIds).HasColumnName("webhook_ids");
-        notification.HasIndex(n => n.NextDispatchAt).HasDatabaseName("ix_fireblocks_receipt_notifications_dispatch");
 
         var webhook = modelBuilder.Entity<FlowWebhookEvent>();
         webhook.ToTable("fireblocks_webhook_events");

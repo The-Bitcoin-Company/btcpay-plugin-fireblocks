@@ -32,8 +32,9 @@ public class FlowInvoiceRecoveryServiceTests
     public async Task HostedServiceRetriesInvoiceRepairUntilFirstSuccess()
     {
         var recovery = new RetryRecovery();
+        using var lifetime = new TestHostApplicationLifetime(); lifetime.Start();
         var hosted = new FlowReconciliationHostedService(
-            new NoopReconciliation(), recovery, NullLogger<FlowReconciliationHostedService>.Instance,
+            new NoopReconciliation(), recovery, NullLogger<FlowReconciliationHostedService>.Instance, lifetime,
             TimeSpan.FromMilliseconds(5));
         await hosted.StartAsync(CancellationToken.None);
         try

@@ -58,7 +58,6 @@ public class PluginTests
         var webhook = Assert.Single(services, d => d.ServiceType == typeof(BTCPayServer.Plugins.Webhooks.Views.AvailableWebhookViewModel));
         Assert.Equal(Flow.FlowReceiptWebhookEvent.EventType,
             Assert.IsType<BTCPayServer.Plugins.Webhooks.Views.AvailableWebhookViewModel>(webhook.ImplementationInstance).Type);
-        Assert.Contains(services, d => d.ServiceType == typeof(Flow.FlowReceiptNotificationDispatcher));
         Assert.Same(services, services.AddFireblocksPaymentMethod());
     }
 }

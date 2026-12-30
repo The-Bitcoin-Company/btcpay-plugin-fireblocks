@@ -113,26 +113,28 @@ internal sealed class ReceiptWebhookHarness : IAsyncDisposable
     private readonly HttpClient client;
     public string StoreId { get; private set; } = "";
     public string InvoiceId { get; private set; } = "";
-    public EventAggregator Events { get; } = new(new BTCPayServer.Logging.Logs());
+    public EventAggregator Events { get; }
+    private readonly bool ownsEvents;
     public StoreRepository Stores { get; }
     public WebhookSender Sender { get; }
     public WebhookProviderHostedService Provider { get; }
     public ChannelReader<CapturedRequest> Requests { get; }
 
-    private ReceiptWebhookHarness(ResetDatabase database, bool failFirst, Task? responseGate = null)
+    private ReceiptWebhookHarness(ResetDatabase database, bool failFirst, EventAggregator? events = null)
     {
         this.database = database;
+        Events = events ?? new EventAggregator(new BTCPayServer.Logging.Logs()); ownsEvents = events is null;
         var requests = Channel.CreateUnbounded<CapturedRequest>(); Requests = requests.Reader;
-        client = new HttpClient(new Receiver(requests.Writer, failFirst, responseGate));
+        client = new HttpClient(new Receiver(requests.Writer, failFirst));
         Stores = new StoreRepository(database.Stores, new JsonSerializerSettings(), Events, null!);
         Sender = new WebhookSender(Stores, new ClientFactory(client), database.Stores, NullLogger<WebhookSender>.Instance);
         Provider = new WebhookProviderHostedService(Events, database.Stores, [new FlowReceiptWebhookProvider()], Sender,
             NullLogger<WebhookProviderHostedService>.Instance);
     }
 
-    public static async Task<ReceiptWebhookHarness> Create(ResetDatabase database, bool failFirst = false, Task? responseGate = null)
+    public static async Task<ReceiptWebhookHarness> Create(ResetDatabase database, bool failFirst = false)
     {
-        var h = new ReceiptWebhookHarness(database, failFirst, responseGate);
+        var h = new ReceiptWebhookHarness(database, failFirst);
         h.StoreId = await h.AddStore(); h.InvoiceId = "i-" + Guid.NewGuid().ToString("N");
         await using var host = database.Stores.CreateContext();
         var row = new InvoiceData { Id = h.InvoiceId, StoreDataId = h.StoreId, Status = "New" };
@@ -143,9 +145,9 @@ internal sealed class ReceiptWebhookHarness : IAsyncDisposable
         return h;
     }
 
-    public static async Task<ReceiptWebhookHarness> ForInvoice(ResetDatabase database, string storeId, string invoiceId)
+    public static async Task<ReceiptWebhookHarness> ForInvoice(ResetDatabase database, string storeId, string invoiceId, EventAggregator? events = null)
     {
-        var h = new ReceiptWebhookHarness(database, false) { StoreId = storeId, InvoiceId = invoiceId };
+        var h = new ReceiptWebhookHarness(database, false, events: events) { StoreId = storeId, InvoiceId = invoiceId };
         await h.Sender.StartAsync(default); await h.Provider.StartAsync(default);
         return h;
     }
@@ -180,19 +182,18 @@ internal sealed class ReceiptWebhookHarness : IAsyncDisposable
         await Provider.StopAsync(default);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await Sender.StopAsync(timeout.Token);
-        client.Dispose(); Events.Dispose();
+        client.Dispose(); if (ownsEvents) Events.Dispose();
     }
     internal sealed record CapturedRequest(string Body, string Signature);
     private sealed class ClientFactory(HttpClient client) : IHttpClientFactory
     { public HttpClient CreateClient(string name) => client; }
-    private sealed class Receiver(ChannelWriter<CapturedRequest> requests, bool failFirst, Task? responseGate) : HttpMessageHandler
+    private sealed class Receiver(ChannelWriter<CapturedRequest> requests, bool failFirst) : HttpMessageHandler
     {
         private int count;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = await request.Content!.ReadAsStringAsync(ct);
             await requests.WriteAsync(new(body, request.Content.Headers.GetValues("BTCPay-Sig").Single()), ct);
-            if (responseGate is not null) await responseGate.WaitAsync(ct);
             return new HttpResponseMessage(failFirst && Interlocked.Increment(ref count) == 1 ? HttpStatusCode.InternalServerError : HttpStatusCode.OK);
         }
     }

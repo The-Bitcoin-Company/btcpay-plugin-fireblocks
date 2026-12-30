@@ -664,8 +664,7 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         Assert.All(claims, c => Assert.Null(c.Proof));
         Assert.All(await context.PaymentAttempts.AsNoTracking().ToArrayAsync(), a =>
         { Assert.Equal(FlowAttemptState.Settled, a.State); Assert.Null(a.VerificationObservedAt); Assert.Null(a.ReceiptProof); });
-        Assert.All(await context.PaymentAttempts.AsNoTracking().ToArrayAsync(), a => Assert.True(a.ReceiptNotificationBaselined));
-        Assert.Empty(await context.ReceiptNotifications.ToArrayAsync());
+        Assert.Equal("20261228000000_AddSolanaReceipts", context.Database.GetMigrations().Last());
         Assert.False(context.Database.HasPendingModelChanges());
     }
 
@@ -716,7 +715,7 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         public FlowPaymentAttempt Attempt { get; private set; } = null!;
         public FireblocksStoreConfig Config { get; } = TestData.Config();
         public FireblocksPaymentMethodHandler Handler { get; } = new(null!);
-        public FlowPaymentAttemptRepository Repository { get; } = new(database);
+        public FlowPaymentAttemptRepository Repository { get; private set; } = null!;
         public FakeTimeProvider Clock { get; } = new(ReceiptFixture.Now);
         public EventAggregator Events { get; } = new(new BTCPayServer.Logging.Logs());
         public InvoiceRepository Invoices { get; private set; } = null!;
@@ -729,6 +728,7 @@ public sealed class FlowReceiptIntegrationTests(ResetDatabase database) : IClass
         public static async Task<ReceiptScenario> Create(ResetDatabase database, string amount = "25000000", byte owner = 3, bool inner = false, string? signature = null, bool merchantFee = false, decimal invoiceUsd = 25m, int feeBps = 20)
         {
             var s = new ReceiptScenario(database) { amount = amount, TransactionId = signature ?? EncodedUniqueSignature() };
+            s.Repository = new FlowPaymentAttemptRepository(database, s.Events);
             s.Config.SolanaDestinationAddress = ReceiptFixture.Address(owner);
             s.Config.MerchantFeeEnabled = merchantFee; s.Config.MerchantFeeBasisPoints = feeBps;
             var id = Guid.NewGuid().ToString("N");
