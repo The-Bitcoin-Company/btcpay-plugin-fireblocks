@@ -60,6 +60,9 @@ public static class FireblocksServiceCollectionExtensions
             provider.GetRequiredService<IHttpClientFactory>().CreateClient(SolanaReceiptVerifier.HttpClientName),
             provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IFlowPaymentAttemptRepository, FlowPaymentAttemptRepository>();
+        services.AddWebhookTriggerProvider<FlowReceiptWebhookProvider>();
+        services.AddSingleton(new BTCPayServer.Plugins.Webhooks.Views.AvailableWebhookViewModel(
+            FlowReceiptWebhookEvent.EventType, "Fireblocks Flow receipt verification changed"));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IFlowStoreConfigurationProvider, FlowStoreConfigurationProvider>();
         services.TryAddSingleton<IFlowWebhookService, FlowWebhookService>();

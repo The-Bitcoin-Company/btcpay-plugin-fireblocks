@@ -82,6 +82,18 @@ internal sealed class FakeReceiptVerifier : ISolanaReceiptVerifier
     }
 }
 
+internal sealed class TestHostApplicationLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime, IDisposable
+{
+    private readonly CancellationTokenSource started = new(), stopping = new(), stopped = new();
+    public TaskCompletionSource WaitingForStart { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public CancellationToken ApplicationStarted { get { WaitingForStart.TrySetResult(); return started.Token; } }
+    public CancellationToken ApplicationStopping => stopping.Token;
+    public CancellationToken ApplicationStopped => stopped.Token;
+    public void Start() => started.Cancel();
+    public void StopApplication() { stopping.Cancel(); stopped.Cancel(); }
+    public void Dispose() { started.Dispose(); stopping.Dispose(); stopped.Dispose(); }
+}
+
 internal sealed class FakeTimeProvider(DateTimeOffset now) : TimeProvider
 {
     public DateTimeOffset Now { get; private set; } = now;

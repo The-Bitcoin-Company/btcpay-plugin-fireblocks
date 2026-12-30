@@ -27,7 +27,8 @@ public interface IFlowPaymentAttemptRepository
     Task<bool> AddWebhookEventAsync(FlowWebhookEvent webhookEvent, CancellationToken cancellationToken = default);
 }
 
-public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbContext> contextFactory)
+public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbContext> contextFactory,
+    EventAggregator? eventAggregator = null)
     : IFlowPaymentAttemptRepository
 {
     public async Task<FlowPaymentAttempt?> GetLatestAsync(
@@ -163,7 +164,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         // Malformed provider strings are never stored as claim identities. The
         // verifier will return the closed InvalidSignature reason instead.
         if (!SolanaAddress.IsCanonical(evidence.TransactionId, 64)) return true;
-        var current = await WriteReceiptAsync(evidence.TransactionId, async context =>
+        var current = await WriteReceiptAsync(attempt, evidence.TransactionId, async context =>
         {
             var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
             if (!Current(persisted, attempt)) return null;
@@ -191,7 +192,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
     {
         // Verified is committed only together with the signature claim/reservation.
         if (observation.State == ReceiptVerificationState.Verified) return false;
-        var current = await WriteReceiptAsync(attempt.ReportedSignature ?? attempt.SettlementTransactionId, async context =>
+        var current = await WriteReceiptAsync(attempt, attempt.ReportedSignature ?? attempt.SettlementTransactionId, async context =>
         {
             var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
             if (!Current(persisted, attempt)) return null;
@@ -211,7 +212,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         var evidence = new FlowSettlementEvidence(attempt.SettlementTransactionId, "", attempt.SettlementAmountAtomic,
             attempt.SettlementAmount.Value, default, destination, attempt.SettlementCompletedAt);
         if (!profile.UseBaseSepoliaTestnet && (proof is null || !proof.Matches(attempt, evidence))) return false;
-        var current = await WriteReceiptAsync(profile.UseBaseSepoliaTestnet ? null : attempt.SettlementTransactionId, async context =>
+        var current = await WriteReceiptAsync(attempt, profile.UseBaseSepoliaTestnet ? null : attempt.SettlementTransactionId, async context =>
         {
             var persisted = await context.PaymentAttempts.SingleOrDefaultAsync(a => a.Id == attempt.Id && a.StoreId == attempt.StoreId, cancellationToken);
             if (!Current(persisted, attempt) ||
@@ -268,11 +269,7 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
                 // ExecuteSql does not retry individual commands. This dedicated
                 // lease context performs no EF queries/writes inside the transaction.
                 await LockSignatureAsync(context, signature, cancellationToken);
-                if (context.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
-                    await context.Database.ExecuteSqlInterpolatedAsync($"""
-                        SELECT 1 FROM "Fireblocks".fireblocks_payment_attempts
-                        WHERE id = {attempt.Id} AND store_id = {attempt.StoreId} FOR UPDATE
-                        """, cancellationToken);
+                await LockAttemptAsync(context, attempt, cancellationToken);
                 return new ReceiptLease(context, transaction);
             }
             catch { await transaction.DisposeAsync(); throw; }
@@ -280,29 +277,64 @@ public sealed class FlowPaymentAttemptRepository(IDbContextFactory<FireblocksDbC
         catch { await context.DisposeAsync(); throw; }
     }
 
-    private async Task<FlowPaymentAttempt?> WriteReceiptAsync(string? signature,
+    private sealed record ReceiptWrite(FlowPaymentAttempt Attempt, FlowReceiptVerificationChanged? Notification);
+
+    private async Task<FlowPaymentAttempt?> WriteReceiptAsync(FlowPaymentAttempt attempt, string? signature,
         Func<FireblocksDbContext, Task<FlowPaymentAttempt?>> update, CancellationToken ct)
     {
         await using var strategyContext = await contextFactory.CreateDbContextAsync(ct);
-        return await strategyContext.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        var committed = await strategyContext.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
             // Retry the whole unit with a fresh context, never statements that
             // could lose the lock or replay half of a claim/reservation commit.
             await using var context = await contextFactory.CreateDbContextAsync(ct);
             await using var transaction = await context.Database.BeginTransactionAsync(ct);
             await LockSignatureAsync(context, signature, ct);
+            // Reuse the recorder's lock order. In particular, two first
+            // observations at revision 0 must not both read observed_at = null.
+            await LockAttemptAsync(context, attempt, ct);
             var current = await update(context);
             if (current is null) return null;
             try
             {
+                // Capture eligibility from persisted before/after state BEFORE
+                // SaveChanges resets OriginalValues, never from the stale caller.
+                var original = context.Entry(current).OriginalValues;
+                var changed = current.VerificationObservedAt is not null &&
+                    (original.GetValue<DateTimeOffset?>(nameof(FlowPaymentAttempt.VerificationObservedAt)) is null ||
+                     original.GetValue<long>(nameof(FlowPaymentAttempt.VerificationRevision)) != current.VerificationRevision);
+                var notification = changed ? new FlowReceiptVerificationChanged(current.StoreId, current.InvoiceId,
+                    FlowReceiptVerificationResult.FromAttempt(current)) : null;
                 await context.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
+                return new ReceiptWrite(current, notification);
             }
             catch (DbUpdateConcurrencyException) { return null; }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } ||
                 context.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite") { return null; }
-            return current;
         });
+        // Publication is deliberately outside ALL database retries and after
+        // commit/disposal. Native BTCPay owns delivery; no loss compensation or
+        // replay is attempted, and notification failure cannot retry accounting.
+        if (committed?.Notification is { } notification)
+        {
+            try { eventAggregator?.Publish(notification); }
+            catch (Exception)
+            {
+                // Native publication (including its logging) is best effort.
+                // Never turn this committed result into an accounting retry.
+            }
+        }
+        return committed?.Attempt;
+    }
+
+    private static Task LockAttemptAsync(FireblocksDbContext context, FlowPaymentAttempt attempt, CancellationToken ct)
+    {
+        if (context.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return Task.CompletedTask;
+        return context.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT 1 FROM "Fireblocks".fireblocks_payment_attempts
+            WHERE id = {attempt.Id} AND store_id = {attempt.StoreId} FOR UPDATE
+            """, ct);
     }
 
     private static Task LockSignatureAsync(FireblocksDbContext context, string? signature, CancellationToken ct)

@@ -16,7 +16,7 @@ public class PluginTests
         Assert.Equal("BTCPayServer.Plugins.Fireblocks", plugin.Identifier);
         Assert.Equal(typeof(Plugin).Assembly.GetName().Name, plugin.Identifier);
         Assert.Equal("BTCPay Server Fireblocks", plugin.Name);
-        Assert.Equal(new Version(0, 1, 7), plugin.Version);
+        Assert.Equal(new Version(0, 1, 8), plugin.Version);
         Assert.Contains("hosted payment links", plugin.Description);
         var dependency = Assert.Single(plugin.Dependencies);
         Assert.Equal("BTCPayServer", dependency.Identifier);
@@ -54,6 +54,10 @@ public class PluginTests
             d.ImplementationType == typeof(BTCPayServer.Plugins.Fireblocks.Payments.FireblocksPaymentMethodHandler));
         Assert.Single(services, d => d.ServiceType == typeof(BTCPayServer.Payments.ICheckoutModelExtension) &&
             d.ImplementationType == typeof(BTCPayServer.Plugins.Fireblocks.Payments.FireblocksCheckoutModelExtension));
+        Assert.Single(services, d => d.ServiceType == typeof(BTCPayServer.Plugins.Webhooks.WebhookTriggerProvider));
+        var webhook = Assert.Single(services, d => d.ServiceType == typeof(BTCPayServer.Plugins.Webhooks.Views.AvailableWebhookViewModel));
+        Assert.Equal(Flow.FlowReceiptWebhookEvent.EventType,
+            Assert.IsType<BTCPayServer.Plugins.Webhooks.Views.AvailableWebhookViewModel>(webhook.ImplementationInstance).Type);
         Assert.Same(services, services.AddFireblocksPaymentMethod());
     }
 }

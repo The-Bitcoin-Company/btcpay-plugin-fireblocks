@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using BTCPayServer.Plugins.Fireblocks.Configuration;
 using BTCPayServer.Plugins.Fireblocks.Data;
@@ -13,7 +14,7 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TerminalTransitionBetweenReservationReadAndSaveCannotReserveOrCredit(bool testnet)
+    public async Task TerminalTransitionBeforeReservationRowLockCannotReserveOrCredit(bool testnet)
     {
         var repository = new FlowPaymentAttemptRepository(database);
         var config = TestData.Config(); config.UseBaseSepoliaTestnet = testnet;
@@ -39,7 +40,9 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
             proof = (await ReceiptFixture.Verifier(new ReceiptFixture.Rpc(ReceiptFixture.Transaction(request))).VerifyAsync(request)).Proof!;
         }
         candidate.SettlementTransactionId = evidence.TransactionId; candidate.SettlementAmountAtomic = evidence.AmountAtomic; candidate.SettlementAmount = 25m;
-        var reservation = new FlowPaymentAttemptRepository(factory).ReserveSettlementAsync(candidate, proof);
+        using var events = new EventAggregator(new BTCPayServer.Logging.Logs());
+        var changes = new List<FlowReceiptVerificationChanged>(); using var sub = events.Subscribe<FlowReceiptVerificationChanged>(changes.Add);
+        var reservation = new FlowPaymentAttemptRepository(factory, events).ReserveSettlementAsync(candidate, proof);
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         try
         {
@@ -53,6 +56,7 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         Assert.Equal(FlowAttemptState.Cancelled, persisted.State);
         Assert.Null(persisted.SettlementTransactionId); Assert.Null(persisted.ReceiptProof);
         Assert.False(await context.ReceiptClaims.AnyAsync(c => c.AttemptId == id));
+        Assert.Empty(changes);
         await using var host = database.Stores.CreateContext();
         Assert.False(await host.Payments.AnyAsync(p => p.InvoiceDataId == id));
         await context.PaymentAttempts.Where(a => a.Id == id).ExecuteDeleteAsync();
@@ -82,7 +86,9 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
     [InlineData(false)][InlineData(true)]
     public async Task StaleLifecycleObservationAndDiagnosticCannotOverwriteConcurrentCandidate(bool terminal)
     {
-        var repository = new FlowPaymentAttemptRepository(database);
+        using var events = new EventAggregator(new BTCPayServer.Logging.Logs());
+        var changes = new List<FlowReceiptVerificationChanged>(); using var sub = events.Subscribe<FlowReceiptVerificationChanged>(changes.Add);
+        var repository = new FlowPaymentAttemptRepository(database, events);
         var (original, evidence) = await SeedReportedAttemptAsync(repository);
         var stale = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
         stale.ProviderStatus = terminal ? "expired" : "initiated"; stale.RiskStatus = "unknown"; stale.Error = "Stale lifecycle snapshot.";
@@ -91,13 +97,13 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         var gate = new SavingGate();
         var factory = new TestDbContextFactory(new DbContextOptionsBuilder<FireblocksDbContext>()
             .UseNpgsql(context.Database.GetConnectionString()).AddInterceptors(gate).Options);
-        var staleObservation = new FlowPaymentAttemptRepository(factory).ObserveReceiptAsync(stale,
+        var staleObservation = new FlowPaymentAttemptRepository(factory, events).ObserveReceiptAsync(stale,
             new(ReceiptVerificationState.Pending, terminal ? ReceiptReason.ProviderTerminal : ReceiptReason.AwaitingProvider), null, ReceiptFixture.Now.AddSeconds(1));
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         FlowPaymentAttempt candidate;
         try { candidate = await RegisterHeldCandidateAsync(repository, original, evidence); }
         finally { gate.Release.TrySetResult(); }
-        Assert.False(await staleObservation); // Existing verification-revision CAS must reject the late tracked save.
+        Assert.False(await staleObservation); // Re-read under the row lock rejects the stale revision before saving.
         await repository.UpdateReconciliationDiagnosticAsync(stale);
         if (terminal) { stale.State = FlowAttemptState.Cancelled; await repository.UpdateReconciliationTerminalAsync(stale); }
         var current = (await repository.GetByFlowIdAsync(original.StoreId, original.FlowId!))!;
@@ -108,6 +114,8 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         Assert.Equal(candidate.ProviderStatus, current.ProviderStatus); Assert.Equal(candidate.RiskStatus, current.RiskStatus);
         Assert.Equal(candidate.LastReconciledAt, current.LastReconciledAt); Assert.Equal(candidate.VerificationRetryAt, current.VerificationRetryAt);
         Assert.Null(current.SettlementTransactionId); Assert.Null(current.ReceiptProof);
+        Assert.Equal(new long[] { 1, 2 }, changes.Select(n => n.Receipt.Revision));
+        Assert.Equal(new[] { "AwaitingProvider", "OverpaymentReview" }, changes.Select(n => n.Receipt.Reason));
         await context.PaymentAttempts.Where(a => a.Id == original.Id).ExecuteDeleteAsync();
     }
 
@@ -136,12 +144,19 @@ public sealed class ReceiptStateConcurrencyTests(ResetDatabase database) : IClas
         return candidate;
     }
 
-    private sealed class SavingGate : SaveChangesInterceptor
+    // Pause before acquiring the row lock, so the competing writer can commit
+    // first. Pausing inside SaveChanges would now hold the row lock and would
+    // deliberately serialize the competing update behind this operation.
+    private sealed class SavingGate : DbCommandInterceptor
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData data,
-            InterceptionResult<int> result, CancellationToken ct = default)
-        { Entered.TrySetResult(); await Release.Task.WaitAsync(ct); return result; }
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData data, InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal))
+            { Entered.TrySetResult(); await Release.Task.WaitAsync(ct); }
+            return result;
+        }
     }
 }
